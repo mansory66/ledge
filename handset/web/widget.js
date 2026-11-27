@@ -27,7 +27,14 @@ const HDRI_URL = "/vendor/env/studio_small_09_2k.hdr";
 // "Apple iPad Pro" by DatSketch is CC BY-NC: it stays on this PC (git-ignored), not redistributed.
 const DEVICES = {
   iphone: { url: MODEL_URL, mm: { W: 71.5, H: 146.7, D: 7.65, R: 11.3, BAND: 1.0, BEZEL: 2.43, BEVEL: 0.65 } },
-  ipad: { url: "/vendor/models/ipadpro/apple_ipad_pro.glb", mm: { W: 178.5, H: 247.6, D: 5.9, R: 18.0, BAND: 1.0, BEZEL: 7.6, BEVEL: 0.6 } },
+  // The file is the 12.9" iPad Pro (2020): it is narrowed so its screen takes the 11" picture's
+  // shape (1668 x 2388) exactly, which lands the body at 175 x 248 mm (the real 11" is 178.5 x 247.6).
+  ipad: {
+    url: "/vendor/models/ipadpro/apple_ipad_pro.glb",
+    screenAspect: 1668 / 2388,
+    body: { color: 0x8a8c91, metalness: 0.9, roughness: 0.42 }, // anodised Space Gray aluminium
+    mm: { W: 175.3, H: 247.6, D: 5.5, R: 18.0, BAND: 1.0, BEZEL: 6.9, BEVEL: 0.6 },
+  },
 };
 let device = "iphone"; // set from the host's geometry before the model loads
 let MM = DEVICES.iphone.mm;
@@ -308,7 +315,10 @@ const coverGlass = new THREE.MeshPhysicalMaterial({
   blending: THREE.AdditiveBlending,
   depthWrite: false,
 });
-screenMat.toneMapped = false; // the screen's colours stay exactly as the iPhone sends them
+screenMat.toneMapped = false;
+screenMat.polygonOffset = true; // drawn a hair in front of a coplanar bezel: no flicker at the edges
+screenMat.polygonOffsetFactor = -1;
+screenMat.polygonOffsetUnits = -4; // the screen's colours stay exactly as the iPhone sends them
 
 const phone = new THREE.Group();
 scene.add(phone);
@@ -368,10 +378,17 @@ async function loadModel() {
   if (Math.abs(sc.x) > Math.abs(sc.z)) model.rotation.y = sc.x > 0 ? -Math.PI / 2 : Math.PI / 2;
   else if (sc.z < 0) model.rotation.y = Math.PI;
   model.updateMatrixWorld(true);
+  const aspect = DEVICES[device].screenAspect;
+  if (aspect && model.rotation.y % Math.PI === 0) {
+    const s0 = new THREE.Box3().setFromObject(screenMesh).getSize(new THREE.Vector3());
+    model.scale.x *= (aspect * s0.y) / s0.x;
+    model.updateMatrixWorld(true);
+  }
   copy.traverse((o) => {
     if (!o.isMesh) return;
     const name = o.material && o.material.name;
     if (o === screenMesh) o.material = screenMat;
+    else if (device === "ipad" && name === "Body") o.material = ipadBody(o.material);
     else if (MODEL_FIX[name] && /^Body_Body/.test(o.name)) {
       o.material = o.material.clone(); // the camera plateau shares it and stays as it is
       Object.assign(o.material, MODEL_FIX[name]);
@@ -397,6 +414,18 @@ async function loadModel() {
   const h = sb.max.y - sb.min.y;
   surface = { mesh: screenMesh, x0: sb.min.x, y0: sb.min.y, w, h, disp: { x: 0, y: 0, w, h, r: 0 }, painted: false };
   return model;
+}
+
+let ipadBodyMat = null;
+function ipadBody(src) {
+  if (!ipadBodyMat) {
+    ipadBodyMat = src.clone();
+    const b = DEVICES.ipad.body;
+    ipadBodyMat.color = new THREE.Color(b.color);
+    ipadBodyMat.metalness = b.metalness;
+    ipadBodyMat.roughness = b.roughness;
+  }
+  return ipadBodyMat;
 }
 
 function findNode(root, re) {

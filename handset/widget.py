@@ -74,7 +74,7 @@ DEVICES = {
         },
     },
     "ipad": {  # iPad Pro 11-inch (2018-2021): flat sides, top button, volume on the right
-        "w": 178.5, "h": 247.6, "d": 5.9, "corner": 0.100, "camera": 1.3,
+        "w": 175.3, "h": 247.6, "d": 5.5, "corner": 0.100, "camera": 1.3,
         "height_share": 0.74, "max_long": 860,
         "buttons": {
             "volume-up": ("right", 0.055, 0.125),
