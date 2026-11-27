@@ -22,6 +22,7 @@ import os
 import queue
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -42,8 +43,15 @@ DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pane"
 PLACE_FILE = DATA_DIR / "widget.json"
 # Electron shell next to the pane repo: a truly transparent window (smooth edges, soft shadow).
 # Without it the widget falls back to a Chrome app window cut to the phone with a window region.
-SHELL_DIR = Path(__file__).resolve().parents[1] / "shell"
-ELECTRON = SHELL_DIR / "node_modules" / "electron" / "dist" / "electron.exe"
+# The Electron shell: next to Ledge.exe in the portable build, in the repo's shell/ when run from source.
+if getattr(sys, "frozen", False):
+    SHELL_DIR = Path(sys.executable).resolve().parent / "shell"
+else:
+    SHELL_DIR = Path(__file__).resolve().parents[1] / "shell"
+ELECTRON = next(
+    (p for p in (SHELL_DIR / "electron" / "electron.exe", SHELL_DIR / "node_modules" / "electron" / "dist" / "electron.exe") if p.is_file()),
+    SHELL_DIR / "electron" / "electron.exe",
+)
 BROWSERS = (
     Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
     Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
@@ -52,20 +60,33 @@ BROWSERS = (
     Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe",
 )
 
-# iPhone 13 Pro: 71.5 x 146.7 mm. Everything below is a fraction of the body.
-BODY_RATIO = 71.5 / 146.7
-CORNER = 0.158  # outer corner radius / body width
-BUTTONS = {  # side of the portrait phone, top and bottom as fractions of its height
-    "mute": ("left", 0.140, 0.184),
-    "volume-up": ("left", 0.232, 0.300),
-    "volume-down": ("left", 0.320, 0.389),
-    "lock": ("right", 0.252, 0.361),
+# The devices the widget can draw. Sizes in mm; buttons as (side, start, end) along the portrait
+# device: "left"/"right" as fractions of its height, "top" as fractions of its width.
+DEVICES = {
+    "iphone": {  # iPhone 13 Pro (Max) family
+        "w": 71.5, "h": 146.7, "d": 7.65, "corner": 0.158, "camera": 3.6,
+        "height_share": 0.70, "max_long": 800,
+        "buttons": {
+            "mute": ("left", 0.140, 0.184),
+            "volume-up": ("left", 0.232, 0.300),
+            "volume-down": ("left", 0.320, 0.389),
+            "lock": ("right", 0.252, 0.361),
+        },
+    },
+    "ipad": {  # iPad Pro 11-inch (2018-2021): flat sides, top button, volume on the right
+        "w": 178.5, "h": 247.6, "d": 5.9, "corner": 0.100, "camera": 1.3,
+        "height_share": 0.74, "max_long": 860,
+        "buttons": {
+            "volume-up": ("right", 0.055, 0.125),
+            "volume-down": ("right", 0.140, 0.210),
+            "lock": ("top", 0.720, 0.880),
+        },
+    },
 }
-HEIGHT_SHARE = 0.70  # phone height / work-area height
-MAX_LONG_DIP = 800
+DEVICE = DEVICES["iphone"]
+CORNER = DEVICE["corner"]
+BUTTONS = DEVICE["buttons"]
 PAD_DIP = 4  # how far the side buttons stick out
-DEPTH_RATIO = 7.65 / 146.7  # thickness / height
-CAMERA_MM = 3.6  # how far the rear camera stands out of the back
 PERSPECTIVE = 3.6  # CSS perspective distance, in phone heights
 MARGIN_DIP = 28  # gap to the screen edge when out
 SLIVER_DIP = 16  # what stays on screen when tucked
@@ -422,15 +443,16 @@ class PhoneWindow:
         log.info("drag end: cursor %s,%s page %s window %s", cur.x, cur.y, self.pos, _rect(user32.GetWindowRect, self.hwnd))
 
 
-def geometry(landscape: bool, scale: float, work: tuple[int, int, int, int]) -> dict:
+def geometry(landscape: bool, scale: float, work: tuple[int, int, int, int], device: str = "iphone") -> dict:
     """Phone size in CSS px (the page's units). The page is a square big enough for the phone
     turned any way; the phone itself (box) sits in its middle. The page draws, the region cuts."""
+    dev = DEVICES.get(device, DEVICES["iphone"])
     work_h = (work[3] - work[1]) / scale
-    long = round(min(MAX_LONG_DIP, HEIGHT_SHARE * work_h))
-    short = round(long * BODY_RATIO)
+    long = round(min(dev["max_long"], dev["height_share"] * work_h))
+    short = round(long * dev["w"] / dev["h"])
     pad = PAD_DIP
-    depth = long * DEPTH_RATIO
-    camera = long * CAMERA_MM / 146.7
+    depth = long * dev["d"] / dev["h"]
+    camera = long * dev["camera"] / dev["h"]
     persp = round(PERSPECTIVE * long)
     reach = 0.5 * math.sqrt((short + 2 * pad) ** 2 + long**2 + (depth + 2 * camera) ** 2)
     reach *= persp / (persp - reach)  # the near half grows under perspective
@@ -443,8 +465,9 @@ def geometry(landscape: bool, scale: float, work: tuple[int, int, int, int]) -> 
         "pad": pad,
         "depth": round(depth, 2),
         "perspective": persp,
-        "corner": CORNER,
-        "buttons": BUTTONS,
+        "device": device if device in DEVICES else "iphone",
+        "corner": dev["corner"],
+        "buttons": dev["buttons"],
         "page": (side, side),
         "box": (round((side - bw) / 2, 2), round((side - bh) / 2, 2), bw, bh),
     }
@@ -457,14 +480,17 @@ def phone_region(geo: dict, origin: tuple[int, int], dpr: float):
     Y = lambda v: origin[1] + round((by + v) * dpr)
     s = lambda v: round(v * dpr)
     long, short, pad = geo["long"], geo["short"], geo["pad"]
-    radius = s(CORNER * short) * 2
+    dev = DEVICES.get(geo.get("device", "iphone"), DEVICES["iphone"])
+    radius = s(dev["corner"] * short) * 2
     if geo["landscape"]:
         body = (X(0), Y(pad), X(long), Y(pad + short))
     else:
         body = (X(pad), Y(0), X(pad + short), Y(long))
     # 1 px inside the drawn body, so rounding never exposes Chrome's frame
     rgn = gdi32.CreateRoundRectRgn(body[0] + 1, body[1] + 1, body[2], body[3], radius, radius)
-    for side, top, bottom in BUTTONS.values():
+    for side, top, bottom in dev["buttons"].values():
+        if side == "top":
+            continue
         a, b = top * long, bottom * long
         if not geo["landscape"]:
             y0, y1 = Y(a), Y(b)
@@ -564,6 +590,142 @@ class Presence(threading.Thread):
         return False
 
 
+def reveal_developer_mode(udid: str) -> bool:
+    """Show the hidden Developer Mode switch in the iPhone's Settings (iOS hides it until a
+    developer tool asks). Nothing is turned on: the user still flips the switch."""
+
+    async def reveal() -> None:
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.services.amfi import AmfiService
+
+        lockdown = await create_using_usbmux(serial=udid, autopair=False)
+        try:
+            await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+        finally:
+            await lockdown.close()
+
+    try:
+        asyncio.run(reveal())
+        log.info("Developer Mode switch revealed on %s", udid)
+        return True
+    except Exception:
+        log.info("could not reveal Developer Mode yet", exc_info=True)
+        return False
+
+
+class Setup(threading.Thread):
+    """First run, without any window to click through: works out which step the user is on
+    (Apple driver, cable, Trust, Developer Mode) for the phone's screen to show, reveals the
+    hidden Developer Mode switch, and pairs Wi-Fi over the cable as soon as it can."""
+
+    STEP = 3.0
+
+    def __init__(self) -> None:
+        super().__init__(name="ledge-setup", daemon=True)
+        self.stage: str | None = None  # driver | plug | trust | devmode | wifi | wifi-ready | None
+        self.revealed: set[str] = set()
+        self.pair_tried: set[str] = set()
+        self.wifi_ready_until = 0.0
+        self.next_net = 0.0
+
+    NET_EVERY = 30.0
+
+    def _network_step(self, paired: list[str]) -> str | None:
+        """Pair for Wi-Fi with devices that trust this PC (a lockdown pair record exists) and
+        announce themselves on the network, without the USB service. Returns a stage or None."""
+        self.next_net = time.time() + self.NET_EVERY
+
+        async def scan() -> str | None:
+            from handset.wifi import _patch_bonjour
+            from pymobiledevice3.exceptions import RemotePairingCompletedError
+            from pymobiledevice3.lockdown import get_mobdev2_lockdowns
+            from pymobiledevice3.remote.tunnel_service import RemotePairingLockdownService
+            from pymobiledevice3.services.amfi import AmfiService
+
+            _patch_bonjour()  # query mDNS on every adapter, as Presence does
+            stage = None
+            async for _ip, lockdown in get_mobdev2_lockdowns(only_paired=True, timeout=6):
+                try:
+                    udid = lockdown.udid
+                    if udid in paired or udid in self.pair_tried:
+                        continue
+                    if not await lockdown.get_developer_mode_status():
+                        if udid not in self.revealed:
+                            try:
+                                await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+                                self.revealed.add(udid)
+                                log.info("Developer Mode switch revealed over Wi-Fi on %s", udid)
+                            except Exception:
+                                log.info("could not reveal Developer Mode over Wi-Fi", exc_info=True)
+                        stage = "devmode"
+                        continue
+                    self.pair_tried.add(udid)
+                    service = await RemotePairingLockdownService.create(lockdown)
+                    try:
+                        await service.connect(autopair=True)
+                    except RemotePairingCompletedError:
+                        pass
+                    finally:
+                        await service.close()
+                    log.info("Wi-Fi pairing over the network lockdown: %s", udid)
+                    self.wifi_ready_until = time.time() + 25
+                    stage = "wifi-ready"
+                except Exception:
+                    log.info("network pairing failed", exc_info=True)
+                finally:
+                    await lockdown.close()
+            return stage
+
+        try:
+            return asyncio.run(scan())
+        except Exception:
+            log.debug("network scan failed", exc_info=True)
+            return None
+
+    def run(self) -> None:
+        while True:
+            try:
+                self.stage = self._step()
+            except Exception:
+                log.debug("setup step failed", exc_info=True)
+            time.sleep(self.STEP)
+
+    def _step(self) -> str | None:
+        from handset.device import developer_mode_enabled, driver_status
+        from handset.wifi import pair_for_wifi, wifi_paired_udids
+
+        try:
+            usb = [d["udid"] for d in list_devices() if d.get("connection", "USB") == "USB" and d.get("udid")]
+        except (MuxError, OSError):
+            usb = []
+        paired = wifi_paired_udids()
+        if not usb:
+            # Apple's USB service does not always hand a device to other programs (seen with an
+            # iPad Pro on USB-C). A device this PC was trusted by is still reachable on Wi-Fi.
+            net = self._network_step(paired) if time.time() >= self.next_net else None
+            if net:
+                return net
+            if wifi_paired_udids():
+                return "wifi-ready" if time.time() < self.wifi_ready_until else None
+            return "plug" if driver_status().get("ready") else "driver"
+        udid = usb[0]
+        dev = developer_mode_enabled(udid)
+        if dev is None:  # lockdown refused: not trusted yet, or locked
+            return "trust"
+        if dev is False:
+            if udid not in self.revealed and reveal_developer_mode(udid):
+                self.revealed.add(udid)
+            return "devmode"
+        if udid not in paired and udid not in self.pair_tried:
+            self.pair_tried.add(udid)
+            self.stage = "wifi"
+            result = pair_for_wifi(udid)
+            log.info("Wi-Fi pairing over the cable: %s", result)
+            if result.get("ok"):
+                self.wifi_ready_until = time.time() + 25
+        return "wifi-ready" if time.time() < self.wifi_ready_until else None
+
+
 # --- the widget -------------------------------------------------------------------
 
 
@@ -576,6 +738,7 @@ class Widget:
         self.win = PhoneWindow()
         self.cmds: queue.Queue = queue.Queue()
         self.presence = Presence(busy=lambda: screen_status()["phase"] in {"starting", "running"})
+        self.setup = Setup()
         self.present = False
         self.absent_since = 0.0
         self.tucked_at = 0.0
@@ -588,6 +751,9 @@ class Widget:
         self.shape: list | None = None  # the phone's outline from the page (its 3D camera), page px
         self.monitor = Monitor.primary()
         self.center = self._load_center()
+        self.device = self._load_device()  # "iphone" or "ipad": the page tells which from the stream
+        self.last_udid = self._load_value("udid")  # the device shown last: tried first next time
+        self.pick_i = 0
 
     # called from HTTP threads
     def handle(self, action: str, payload: dict) -> dict:
@@ -613,7 +779,7 @@ class Widget:
             if self.geo is not None and self.mode in {"out", "tucked"}:
                 self.win.set_region(self.geo, None if self.mode == "out" else self.monitor.rect, self.shape)
             return {"ok": True}
-        if action in {"out", "tuck", "peek", "unpeek", "drag", "quit", "restart", "orientation"}:
+        if action in {"out", "tuck", "peek", "unpeek", "drag", "quit", "restart", "orientation", "device"}:
             self.cmds.put((action, payload))
             return {"ok": True}
         return {"ok": False, "error": "unknown widget action"}
@@ -626,6 +792,7 @@ class Widget:
             "geometry": self.geo,
             "wallpaper": self.wallpaper()[1],
             "screen": {k: screen.get(k) for k in ("phase", "error", "note", "transport", "iosMajor", "session")},
+            "setup": self.setup.stage,
         }
 
     def wallpaper(self) -> tuple[Path | None, str | None]:
@@ -655,6 +822,7 @@ class Widget:
     # controller thread
     def run(self) -> None:
         self.presence.start()
+        self.setup.start()
         self.presence.first_round.wait(12)
         self.present = self.presence.present()
         if self.present:
@@ -693,6 +861,13 @@ class Widget:
                 self.after_drag()
         elif cmd == "metrics":
             self.relayout()
+        elif cmd == "device":
+            device = str(arg.get("device") or "")
+            if device in DEVICES and device != self.device:
+                log.info("device is now %s", device)
+                self.device = device
+                self._save_center()
+                self.relayout(force=True)
         elif cmd == "orientation":
             landscape = bool(arg.get("landscape"))
             if landscape != self.landscape:
@@ -708,7 +883,8 @@ class Widget:
 
     def tick(self) -> None:
         now = time.time()
-        present = self.presence.present()
+        # On a first run nothing is paired yet: show the phone anyway, it explains the next step.
+        present = self.presence.present() or self.setup.stage in {"driver", "plug"}
         if present and not self.present:
             away = now - self.absent_since
             log.info("iPhone is here (away %.0f s)", away)
@@ -728,10 +904,14 @@ class Widget:
         if self.mode == "out":
             if phase == "running":
                 self.retry = 5.0
+                udid = screen_status().get("udid")
+                if udid and udid != self.last_udid:
+                    self.last_udid = udid
+                    self._save_center()
             elif phase in {"idle", "error"} and now >= self.next_try and not self.stopping:
                 self.next_try = now + self.retry
                 self.retry = min(self.retry * 2, 30.0)
-                start_screen(None, "auto")
+                start_screen(self._pick_udid(), "auto")
         elif phase in {"starting", "running"} and not self.stopping:
             if self.mode == "hidden" or now - self.tucked_at >= STOP_DELAY:
                 self.stopping = True
@@ -749,7 +929,7 @@ class Widget:
             return True
         cx, cy = self.center or self._default_center()
         self.monitor = Monitor(cx, cy)
-        geo = geometry(self.landscape, self.monitor.scale, self.monitor.work)
+        geo = geometry(self.landscape, self.monitor.scale, self.monitor.work, self.device)
         w, h = (round(v * self.monitor.scale) for v in geo["page"])
         if not self.win.launch(cx - w // 2, cy - h // 2, w, h, self.monitor.scale):
             return False
@@ -768,7 +948,7 @@ class Widget:
             return
         anchor = self.center or self._default_center()
         self.monitor = Monitor(*anchor)
-        geo = geometry(self.landscape, self.win.dpr, self.monitor.work)
+        geo = geometry(self.landscape, self.win.dpr, self.monitor.work, self.device)
         if not force and self.geo == geo and self.win.size == self._page_px(geo):
             return
         self.geo = geo
@@ -799,7 +979,7 @@ class Widget:
 
     def _default_center(self) -> tuple[int, int]:
         mon = Monitor.primary()
-        geo = geometry(self.landscape, mon.scale, mon.work)
+        geo = geometry(self.landscape, mon.scale, mon.work, self.device)
         w = geo["box"][2] * mon.scale
         work = mon.work
         return (round(work[2] - MARGIN_DIP * mon.scale - w / 2), (work[1] + work[3]) // 2)
@@ -897,9 +1077,43 @@ class Widget:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def _save_center(self) -> None:
+    def _pick_udid(self) -> str | None:
+        """Which device to start when several are paired: one on the cable wins (None lets
+        start_screen pick it), then the one shown last, then the others in turn."""
+        from handset.wifi import wifi_paired_udids
+
         try:
-            PLACE_FILE.write_text(json.dumps({"cx": self.center[0], "cy": self.center[1]}), encoding="utf-8")
+            if any(d.get("connection", "USB") == "USB" for d in list_devices()):
+                return None
+        except (MuxError, OSError):
+            pass
+        paired = wifi_paired_udids()
+        if len(paired) <= 1:
+            return None
+        order = ([self.last_udid] if self.last_udid in paired else []) + [u for u in paired if u != self.last_udid]
+        udid = order[self.pick_i % len(order)]
+        self.pick_i += 1
+        return udid
+
+    def _load_value(self, key: str):
+        try:
+            return json.loads(PLACE_FILE.read_text(encoding="utf-8")).get(key)
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _load_device(self) -> str:
+        try:
+            device = json.loads(PLACE_FILE.read_text(encoding="utf-8")).get("device")
+        except (OSError, ValueError, AttributeError):
+            device = None
+        return device if device in DEVICES else "iphone"
+
+    def _save_center(self) -> None:
+        data = {"device": getattr(self, "device", "iphone"), "udid": getattr(self, "last_udid", None)}
+        if self.center:
+            data.update(cx=self.center[0], cy=self.center[1])
+        try:
+            PLACE_FILE.write_text(json.dumps(data), encoding="utf-8")
         except OSError:
             pass
 

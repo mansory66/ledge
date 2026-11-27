@@ -23,8 +23,14 @@ const RECOLOR_MODEL = MODEL_URL.includes("sumitsharma");
 const MODEL_FIX = RECOLOR_MODEL ? {} : { Body: { metalness: 0, roughness: 0.45 } };
 const HDRI_URL = "/vendor/env/studio_small_09_2k.hdr";
 
-// Real body, in mm (also the fallback model's measurements).
-const MM = { W: 71.5, H: 146.7, D: 7.65, R: 11.3, BAND: 1.0, BEZEL: 2.43, BEVEL: 0.65 };
+// The devices: model file and real body in mm (also the fallback model's measurements).
+// "Apple iPad Pro" by DatSketch is CC BY-NC: it stays on this PC (git-ignored), not redistributed.
+const DEVICES = {
+  iphone: { url: MODEL_URL, mm: { W: 71.5, H: 146.7, D: 7.65, R: 11.3, BAND: 1.0, BEZEL: 2.43, BEVEL: 0.65 } },
+  ipad: { url: "/vendor/models/ipadpro/apple_ipad_pro.glb", mm: { W: 178.5, H: 247.6, D: 5.9, R: 18.0, BAND: 1.0, BEZEL: 7.6, BEVEL: 0.6 } },
+};
+let device = "iphone"; // set from the host's geometry before the model loads
+let MM = DEVICES.iphone.mm;
 const IDLE_MS = 90_000; // untouched this long -> tuck into the screen edge
 const TURN_DEG_PER_PX = 0.45;
 const SHELL = window.paneShell || null; // the Electron shell: a truly transparent window
@@ -315,16 +321,36 @@ let modelReady = false;
 
 // --- the downloaded model ------------------------------------------------------------------------
 async function loadModel() {
-  const gltf = await new GLTFLoader().loadAsync(MODEL_URL);
+  const gltf = await new GLTFLoader().loadAsync(DEVICES[device].url);
   gltf.scene.updateMatrixWorld(true);
-  const holder = gltf.scene.getObjectByName("GLTF_SceneRootNode") || gltf.scene;
   const sizeOf = (o) => new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
-  // the file holds the phone twice (front and back shots); keep the one lying flat facing us
-  const copy = holder.children.slice().sort((a, b) => sizeOf(a).z / sizeOf(a).y - sizeOf(b).z / sizeOf(b).y)[0];
+  let copy;
+  if (device === "ipad") {
+    const drop = [];
+    gltf.scene.traverse((o) => {
+      if (/pencil|^Line$/i.test(o.name || "")) drop.push(o);
+    });
+    for (const o of drop) o.parent && o.parent.remove(o);
+    copy = gltf.scene;
+  } else {
+    const holder = gltf.scene.getObjectByName("GLTF_SceneRootNode") || gltf.scene;
+    // the file holds the phone twice (front and back shots); keep the one lying flat facing us
+    copy = holder.children.slice().sort((a, b) => sizeOf(a).z / sizeOf(a).y - sizeOf(b).z / sizeOf(b).y)[0];
+  }
   const model = new THREE.Group();
   model.attach(copy);
   model.updateMatrixWorld(true);
-  const bodyNode = findNode(copy, /phone.?body/i) || copy;
+  const bodyNode = findNode(copy, device === "ipad" ? /iPad Pro 2020_Body/i : /phone.?body/i) || copy;
+  // stand it up: the thinnest axis becomes z (towards the viewer), the long side y
+  {
+    const s = sizeOf(bodyNode);
+    if (s.y < s.x && s.y < s.z) copy.rotateX(-Math.PI / 2);
+    else if (s.x < s.y && s.x < s.z) copy.rotateY(Math.PI / 2);
+    copy.updateMatrixWorld(true);
+    const s2 = sizeOf(bodyNode);
+    if (s2.x > s2.y) copy.rotateZ(Math.PI / 2);
+    copy.updateMatrixWorld(true);
+  }
   const box = new THREE.Box3().setFromObject(bodyNode);
   const center = box.getCenter(new THREE.Vector3());
   copy.position.sub(center);
@@ -334,7 +360,7 @@ async function loadModel() {
   let screenMesh = null;
   copy.traverse((o) => {
     const name = o.isMesh && o.material && o.material.name;
-    if (name && !screenMesh && (name === "Material.011" || name === "Wallpaper" || /^screen/i.test(o.parent?.name || ""))) screenMesh = o;
+    if (name && !screenMesh && (name === "Material.011" || name === "Wallpaper" || name === "screen" || /^screen/i.test(o.parent?.name || ""))) screenMesh = o;
   });
   if (!screenMesh) throw new Error("no screen in the model");
   // models face any way: turn this one so its screen looks at the viewer (+z)
@@ -457,9 +483,18 @@ function buttonTargets(g) {
   const group = new THREE.Group();
   const hidden = new THREE.MeshBasicMaterial({ visible: false });
   for (const [name, [side, top, bottom]] of Object.entries(g.buttons)) {
+    let box;
+    if (side === "top") {
+      const len = (bottom - top) * MM.W + 3;
+      box = new THREE.Mesh(new THREE.BoxGeometry(len, KEY_REACH + 2, MM.D + 2), hidden);
+      box.position.set(-MM.W / 2 + ((top + bottom) / 2) * MM.W, MM.H / 2 + KEY_REACH / 2 - 1, 0);
+      box.userData.key = name;
+      group.add(box);
+      continue;
+    }
     const len = (bottom - top) * MM.H + 3;
     const dir = side === "left" ? -1 : 1;
-    const box = new THREE.Mesh(new THREE.BoxGeometry(KEY_REACH + 2, len, MM.D + 2), hidden);
+    box = new THREE.Mesh(new THREE.BoxGeometry(KEY_REACH + 2, len, MM.D + 2), hidden);
     box.position.set(dir * (MM.W / 2 + KEY_REACH / 2 - 1), MM.H / 2 - ((top + bottom) / 2) * MM.H, 0);
     box.userData.key = name;
     group.add(box);
@@ -488,6 +523,7 @@ function buildHull(g) {
   hullParts = { body: [], buttons: [], camera: [] };
   for (const [x, y] of outlinePoints(MM.W + 0.6, MM.H + 0.6, MM.R + 0.3, 12)) hullParts.body.push([x, y, D / 2], [x, y, -D / 2]);
   for (const [side, top, bottom] of Object.values(g.buttons)) {
+    if (side === "top") continue;
     const dir = side === "left" ? -1 : 1;
     const y0 = MM.H / 2 - top * MM.H;
     const y1 = MM.H / 2 - bottom * MM.H;
@@ -832,12 +868,25 @@ function loop(now) {
 // --- the stream ----------------------------------------------------------------------------------------
 let loadedSession = null;
 let restartTimer = 0;
+// The stream's screen shape says what is connected: an iPhone is ~2.2:1, an iPad ~1.4:1.
+let reportedDevice = null;
+function detectDevice(frame) {
+  const d = stream.display || { width: frame.displayWidth, height: frame.displayHeight };
+  if (!d.width || !d.height || !geo) return;
+  const ratio = Math.max(d.width, d.height) / Math.min(d.width, d.height);
+  const seen = ratio < 1.75 ? "ipad" : "iphone";
+  if (seen === (geo.device || "iphone") || seen === reportedDevice) return;
+  reportedDevice = seen;
+  post("/api/widget/device", { device: seen });
+}
+
 const stream = new MirrorStream({
   onFrame: (frame, src) => {
     if (!live) {
       live = true;
       showNote();
     }
+    detectDevice(frame);
     paintFrame(frame, src);
   },
   onState: (state) => {
@@ -872,17 +921,27 @@ function describe() {
   if (!st || st.mode !== "out" || live) return null;
   const s = st.screen;
   const err = (s.error || "").toLowerCase();
-  if (s.phase === "running") return { title: "Жду картинку…", hint: "Если экран айфона погас, разблокируй его", busy: true };
-  if (s.phase === "starting") return { title: s.transport === "usb" ? "Подключаюсь по кабелю…" : "Подключаюсь по Wi‑Fi…", busy: true };
-  if (s.phase === "stopping") return { title: "Переподключаюсь…", busy: true };
-  if (/camera|microphone/.test(err)) return { title: "Камера или микрофон заняты", hint: "Закрой их на айфоне, экран появится сам", warn: true };
-  if (/unlock|locked|passcode/.test(err)) return { title: "Разблокируй айфон", hint: "Экран появится сам" };
+  const it = device === "ipad" ? "iPad" : "iPhone";
+  // first run: the host says which step the user is on
+  const SETUP = {
+    driver: { title: "Install Apple Devices", hint: "Free in the Microsoft Store. It adds the iPhone USB driver", warn: true },
+    plug: { title: "Plug in your iPhone or iPad", hint: "Use a cable the first time. After that it works over Wi‑Fi" },
+    trust: { title: "Unlock it and tap Trust", hint: "“Trust This Computer” on the device, then enter the passcode" },
+    devmode: { title: "Turn on Developer Mode", hint: "Settings → Privacy & Security → Developer Mode. It restarts, then tap Turn On" },
+    wifi: { title: "Setting up Wi‑Fi…", hint: "Keep the cable in for a few seconds", busy: true },
+  };
+  if (st.setup && SETUP[st.setup] && s.phase !== "running") return SETUP[st.setup];
+  if (s.phase === "running") return { title: "Waiting for the picture…", hint: `If the ${it} screen went dark, unlock it`, busy: true };
+  if (s.phase === "starting") return { title: s.transport === "usb" ? "Connecting over USB…" : "Connecting over Wi‑Fi…", busy: true };
+  if (s.phase === "stopping") return { title: "Reconnecting…", busy: true };
+  if (/camera|microphone/.test(err)) return { title: "Camera or microphone in use", hint: `Close them on the ${it}; the screen comes back by itself`, warn: true };
+  if (/unlock|locked|passcode/.test(err)) return { title: `Unlock your ${it}`, hint: "The screen comes back by itself" };
   if (/not found on the network|broadcast|connect the iphone|not on the cable|wi-fi/.test(err)) {
-    return { title: "Айфон не найден", hint: "Он должен быть в той же Wi‑Fi и не спать. Пробую ещё раз…" };
+    return { title: `${it} not found`, hint: "It must be on the same Wi‑Fi and awake. Trying again…" };
   }
-  if (/developer mode/.test(err)) return { title: "Включи режим разработчика", hint: "Настройки → Конфиденциальность и безопасность" };
-  if (s.error) return { title: "Нет картинки", hint: s.error.slice(0, 160) };
-  return { title: "Подключаюсь…", busy: true };
+  if (/developer mode/.test(err)) return { title: "Turn on Developer Mode", hint: "Settings → Privacy & Security" };
+  if (s.error) return { title: "No picture", hint: s.error.slice(0, 160) };
+  return { title: "Connecting…", busy: true };
 }
 
 function showNote() {
@@ -940,7 +999,9 @@ function onDisplay(g) {
 function toDevice(g) {
   let nx = g.x / surface.disp.w;
   let ny = g.y / surface.disp.h;
-  if (landscape) [nx, ny] = [ny, 1 - nx];
+  // The iPhone takes touches in the landscape picture's own space; the iPad takes them in its
+  // panel's native (portrait) space, which is the upright display of the model as drawn.
+  if (landscape && device !== "ipad") [nx, ny] = [ny, 1 - nx];
   const c = (v) => Math.max(0, Math.min(65535, Math.round(v * 65535)));
   return { x: c(nx), y: c(ny) };
 }
@@ -1162,7 +1223,7 @@ canvas.addEventListener(
     const clampV = (v) => Math.max(1500, Math.min(64035, Math.round(v)));
     let dyDev = ((e.deltaY * unit * 0.7) / (surface.disp.h * k)) * 65535;
     let dxDev = ((e.deltaX * unit * 0.7) / (surface.disp.w * k)) * 65535;
-    if (landscape) [dxDev, dyDev] = [dyDev, -dxDev];
+    if (landscape && device !== "ipad") [dxDev, dyDev] = [dyDev, -dxDev];
     wheel.y = clampV(wheel.y - dyDev);
     wheel.x = clampV(wheel.x - dxDev);
     sendTouch("contact", wheel.x, wheel.y, true);
@@ -1243,6 +1304,8 @@ let modelLoading = false;
 async function ensureModel(g) {
   if (modelReady || modelLoading) return;
   modelLoading = true;
+  device = DEVICES[g.device] ? g.device : "iphone";
+  MM = DEVICES[device].mm;
   let model;
   try {
     model = await loadModel();
@@ -1265,6 +1328,10 @@ async function ensureModel(g) {
 function applyGeometry(g) {
   const key = JSON.stringify(g);
   if (geo && key === JSON.stringify(geo)) return;
+  if ((modelReady || modelLoading) && (g.device || "iphone") !== device) {
+    location.reload(); // another device: start over with its model
+    return;
+  }
   geo = g;
   ensureModel(g);
   const [bx, by, bw, bh] = g.box;

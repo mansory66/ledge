@@ -32,6 +32,14 @@
 - **Mouse = finger, keyboard = keyboard.** Click and scroll on the screen, type with the PC keyboard
   (everything Pane already does, now on the widget).
 
+## Download
+
+Grab **`Ledge-windows-x64.zip`** from [Releases](https://github.com/mansory66/ledge/releases/latest),
+unzip it anywhere and double-click `Ledge.exe`. No installer, no account. The first time, connect the
+iPhone by USB, unlock it and tap **Trust**; after that it also works over Wi-Fi.
+
+Windows SmartScreen may warn about an unsigned app: click **More info → Run anyway**.
+
 ## Requirements
 
 - Windows 10 or 11
