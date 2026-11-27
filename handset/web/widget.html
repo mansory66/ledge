@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Pane Widget</title>
+  <link rel="stylesheet" href="/widget.css">
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three.module.js", "three/addons/": "/vendor/addons/" } }
+  </script>
+</head>
+<body data-mode="hidden">
+  <canvas id="gl" aria-label="iPhone 13 Pro: экран айфона и сам телефон"></canvas>
+
+  <div class="menu" id="menu" role="menu" hidden>
+    <button role="menuitem" data-act="front">Повернуть экраном к себе</button>
+    <button role="menuitem" data-act="tuck">Спрятать к краю</button>
+    <button role="menuitem" data-act="restart">Перезапустить экран</button>
+    <button role="menuitem" data-act="quit" class="danger">Закрыть виджет</button>
+    <p class="credits">Модель «Apple iPhone 13 Pro Max» — DatSketch, CC BY 4.0. Свет — Poly Haven, CC0.</p>
+  </div>
+
+  <div class="shield" id="shield" role="button" aria-label="Выдвинуть айфон"></div>
+  <script src="/keys.js"></script>
+  <script type="module" src="/widget.js"></script>
+</body>
+</html>

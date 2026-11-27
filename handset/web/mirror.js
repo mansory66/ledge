@@ -1,4 +1,7 @@
 const MIRROR = "/mirror";
+// ?widget=1: shown inside the desktop phone widget, which draws its own status text.
+const WIDGET = new URLSearchParams(window.location.search).has("widget");
+if (WIDGET) document.documentElement.classList.add("widget");
 const KNOWN_IOS_MAJOR = (() => {
   const raw = new URLSearchParams(window.location.search).get("iosMajor");
   if (raw == null || raw === "") return null;
@@ -27,7 +30,82 @@ let frameCount = 0;
 let runGeneration = 0;
 let abortStream = null;
 
+// The iPhone's real screen size (from /codec). Frames can be larger than the screen, with
+// padding right and bottom, so only this top-left part is drawn.
+let displaySize = null;
+// Under fast motion the encoder shrinks the picture into the top-left corner over gray
+// padding for a moment; that region is detected and stretched back (as pymobiledevice3's
+// own viewer does).
+let collapseW = 0;
+let collapseH = 0;
+let lastCollapseCheck = 0;
+const detCanvas = document.createElement("canvas");
+const detCtx = detCanvas.getContext("2d", { willReadFrequently: true });
+
+function contentSize(fw, fh) {
+  if (!displaySize) return [fw, fh];
+  let dw = displaySize.width;
+  let dh = displaySize.height;
+  if (fw > fh !== dw > dh) [dw, dh] = [dh, dw];
+  const scale = Math.min(1, fw / dw);
+  return [Math.min(fw, Math.round(dw * scale)), Math.min(fh, Math.round(dh * scale))];
+}
+
+function detectCollapse(f) {
+  const now = performance.now();
+  if (now - lastCollapseCheck < 200) return;
+  lastCollapseCheck = now;
+  const fw = f.displayWidth;
+  const fh = f.displayHeight;
+  if (!fw || !fh) return;
+  const H = 256;
+  const W = Math.max(8, Math.round((H * fw) / fh));
+  detCanvas.width = W;
+  detCanvas.height = H;
+  try {
+    detCtx.drawImage(f, 0, 0, W, H);
+    const d = detCtx.getImageData(0, 0, W, H).data;
+    const gray = (x, y) => {
+      const i = (y * W + x) * 4;
+      return Math.abs(d[i] - 128) < 6 && Math.abs(d[i + 1] - 128) < 6 && Math.abs(d[i + 2] - 128) < 6;
+    };
+    let cr = 0;
+    for (let x = 0; x < W; x++) {
+      let g = 0;
+      let n = 0;
+      for (let y = 0; y < H; y += 4) {
+        n++;
+        if (gray(x, y)) g++;
+      }
+      if (g / n < 0.6) cr = x;
+    }
+    let cb = 0;
+    for (let y = 0; y < H; y++) {
+      let g = 0;
+      let n = 0;
+      for (let x = 0; x < W; x += 4) {
+        n++;
+        if (gray(x, y)) g++;
+      }
+      if (g / n < 0.6) cb = y;
+    }
+    const cw = Math.round((cr / W) * fw);
+    const ch = Math.round((cb / H) * fh);
+    if (cw > fw * 0.2 && cw < fw * 0.92 && ch > fh * 0.2 && ch < fh * 0.92) {
+      collapseW = cw;
+      collapseH = ch;
+    } else {
+      collapseW = collapseH = 0;
+    }
+  } catch (_) {}
+}
+
 function setStatus(text, tone) {
+  if (WIDGET) {
+    try {
+      window.parent.postMessage({ source: "handset-mirror", status: text, tone: tone || "" }, window.location.origin);
+    } catch (_) {}
+  }
   if (!statusEl) return;
   statusEl.textContent = text;
   statusEl.className = "mirror-status" + (tone ? ` ${tone}` : "");
@@ -223,6 +301,37 @@ document.addEventListener("contextmenu", (e) => {
   pressHome();
 });
 
+// Widget: the mouse wheel scrolls like a finger. A burst of wheel steps becomes one
+// drag from the cursor, released shortly after the last step so iOS can coast.
+if (WIDGET) {
+  let wheel = null;
+  const clamp = (v) => Math.max(1500, Math.min(64035, Math.round(v)));
+  document.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      if (activePointer !== null || !canvas.width) return;
+      const rect = canvas.getBoundingClientRect();
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? rect.height : 1;
+      if (!wheel) {
+        const start = touchCoords(e);
+        wheel = { x: clamp(start.x), y: clamp(start.y), timer: 0 };
+        sendTouch("contact", { x: wheel.x, y: wheel.y });
+      }
+      wheel.y = clamp(wheel.y - ((e.deltaY * unit * 0.7) / rect.height) * 65535);
+      wheel.x = clamp(wheel.x - ((e.deltaX * unit * 0.7) / rect.width) * 65535);
+      sendTouch("contact", { x: wheel.x, y: wheel.y }, true);
+      clearTimeout(wheel.timer);
+      const w = wheel;
+      w.timer = setTimeout(() => {
+        sendTouch("release", { x: w.x, y: w.y });
+        if (wheel === w) wheel = null;
+      }, 120);
+    },
+    { passive: false },
+  );
+}
+
 window.HandsetKeys.attach({
   post: (payload) => postJson("/key", payload),
   enabled: () => {
@@ -270,7 +379,8 @@ async function fetchCodecWithRetry() {
         continue;
       }
       const description = Uint8Array.from(atob(info.description), (c) => c.charCodeAt(0));
-      return { codec: info.codec.trim(), description };
+      const display = info.display && info.display.width > 0 && info.display.height > 0 ? info.display : null;
+      return { codec: info.codec.trim(), description, display };
     } catch (err) {
       lastErr = err.message || String(err);
     }
@@ -280,8 +390,9 @@ async function fetchCodecWithRetry() {
 
 function drawFrame(f) {
   const sideways = Math.abs(visualRotation % 180) === 90;
-  const fw = f.displayWidth;
-  const fh = f.displayHeight;
+  const [fw, fh] = contentSize(f.displayWidth, f.displayHeight);
+  const srcW = collapseW || fw;
+  const srcH = collapseH || fh;
   const targetW = sideways ? fh : fw;
   const targetH = sideways ? fw : fh;
   if (targetW !== canvas.width || targetH !== canvas.height) {
@@ -296,7 +407,7 @@ function drawFrame(f) {
   ctx.save();
   ctx.translate(dstW / 2, dstH / 2);
   if (visualRotation) ctx.rotate((visualRotation * Math.PI) / 180);
-  ctx.drawImage(f, -fpW / 2, -fpH / 2, fpW, fpH);
+  ctx.drawImage(f, 0, 0, srcW, srcH, -fpW / 2, -fpH / 2, fpW, fpH);
   ctx.restore();
 }
 
@@ -310,6 +421,7 @@ function drawPending() {
     visualRotation = 0;
   }
   lastFrameLandscape = landscape;
+  detectCollapse(f);
   try {
     drawFrame(f);
     if (frameCount === 1) setStatus("Live", "ok");
@@ -344,8 +456,9 @@ async function run(generation) {
     }
   }, 1000);
 
-  const { codec, description } = await fetchCodecWithRetry();
+  const { codec, description, display } = await fetchCodecWithRetry();
   if (generation !== runGeneration) return;
+  displaySize = display;
 
   const decoderConfig = { codec, description, optimizeForLatency: true };
   const support = await VideoDecoder.isConfigSupported({ codec, description });

@@ -1,0 +1,9 @@
+Phone models (downloaded from Sketchfab, used under Creative Commons Attribution 4.0):
+
+promax/apple_iphone_13_pro_max.glb  -- in use, own colours
+  "Apple iPhone 13 Pro Max" by DatSketch
+  https://sketchfab.com/3d-models/apple-iphone-13-pro-max-4328dea00e47497dbeac73c556121bc9
+  License: CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
+
+Studio light (../env/studio_small_09_2k.hdr): "Studio Small 09", Poly Haven, CC0.
+three.js r160 and its GLTFLoader / RGBELoader / BufferGeometryUtils: MIT, (c) three.js authors.

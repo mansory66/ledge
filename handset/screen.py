@@ -40,7 +40,10 @@ _STATE = {
     "transport": None,
     "productVersion": None,
     "iosMajor": None,
+    "session": 0,
 }
+# The running stream's event loop, main task and thread, so stop_screen() can cancel it.
+_RUNNER: dict = {"loop": None, "task": None, "thread": None, "stopping": False}
 
 
 def screen_status() -> dict:
@@ -116,6 +119,9 @@ def start_screen(udid: str | None, transport: str = "auto") -> dict:
             iosMajor=ios_major,
         )
 
+    previous = _RUNNER["thread"]
+    if previous is not None and previous.is_alive() and _RUNNER["stopping"]:
+        previous.join(10)  # a stop is still tearing the old stream down
     with _LOCK:
         if _STATE["phase"] in {"starting", "running"} and _STATE["udid"] == chosen:
             return dict(_STATE)
@@ -129,17 +135,51 @@ def start_screen(udid: str | None, transport: str = "auto") -> dict:
             transport=transport,
             productVersion=product_ver,
             iosMajor=ios_major,
+            session=_STATE["session"] + 1,
         )
-    threading.Thread(target=_run, args=(chosen, transport), name="handset-screen", daemon=True).start()
+    thread = threading.Thread(target=_run, args=(chosen, transport), name="handset-screen", daemon=True)
+    _RUNNER.update(thread=thread, stopping=False)
+    thread.start()
     return screen_status()
+
+
+def stop_screen(wait: float = 10.0) -> dict:
+    """End the stream and close the tunnel, so the iPhone gets its camera and mic back and may sleep."""
+    loop, task, thread = _RUNNER["loop"], _RUNNER["task"], _RUNNER["thread"]
+    if thread is None or not thread.is_alive():
+        return screen_status()
+    _RUNNER["stopping"] = True
+    _set(phase="stopping", note=None)
+    if loop is not None and task is not None:
+        loop.call_soon_threadsafe(task.cancel)
+    if wait:
+        thread.join(wait)
+    return screen_status()
+
+
+async def _main(udid: str, transport: str) -> None:
+    _RUNNER.update(loop=asyncio.get_running_loop(), task=asyncio.current_task())
+    if _RUNNER["stopping"]:
+        return
+    await _serve(udid, transport)
 
 
 def _run(udid: str, transport: str) -> None:
     try:
-        asyncio.run(_serve(udid, transport))
-        _set(phase="idle", udid=udid, url=None, error="The screen stream stopped.")
+        asyncio.run(_main(udid, transport))
+        if _RUNNER["stopping"]:
+            _set(phase="idle", udid=udid, url=None, error=None, note=None)
+        else:
+            _set(phase="idle", udid=udid, url=None, error="The screen stream stopped.")
+    except asyncio.CancelledError:
+        _set(phase="idle", udid=udid, url=None, error=None, note=None)
     except Exception as error:
-        _set(phase="error", udid=udid, url=None, error=_plain(error))
+        if _RUNNER["stopping"]:
+            _set(phase="idle", udid=udid, url=None, error=None, note=None)
+        else:
+            _set(phase="error", udid=udid, url=None, error=_plain(error))
+    finally:
+        _RUNNER.update(loop=None, task=None)
 
 
 DISPLAY_SERVICE = "com.apple.coredevice.displayservice"

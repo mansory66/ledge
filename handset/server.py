@@ -25,6 +25,8 @@ _HOP_BY_HOP = frozenset(
     {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "upgrade"}
 )
 _CLIENT_GONE = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+# Set by handset.widget: answers GET /api/widget ("state") and POST /api/widget/<action>.
+WIDGET_HANDLER = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -46,6 +48,22 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == MIRROR_PREFIX or path.startswith(f"{MIRROR_PREFIX}/"):
             self._proxy_mirror("GET")
+            return
+        if path == "/api/widget" and WIDGET_HANDLER is not None:
+            self._json(WIDGET_HANDLER("state", {}))
+            return
+        if path == "/api/widget/wallpaper" and WIDGET_HANDLER is not None:
+            found = WIDGET_HANDLER("wallpaper-file", {})
+            if not isinstance(found, tuple):
+                self._json({"error": "No wallpaper."}, status=404)
+                return
+            body, kind = found
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if path == "/api/status":
             payload = snapshot()
@@ -86,6 +104,9 @@ class Handler(BaseHTTPRequestHandler):
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
+        if path.startswith("/api/widget/") and WIDGET_HANDLER is not None:
+            self._json(WIDGET_HANDLER(path.removeprefix("/api/widget/").strip("/"), payload))
+            return
         udid = payload.get("udid") if isinstance(payload.get("udid"), str) else None
         if path == "/api/screen/restart":
             self._json(restart_screen(udid))

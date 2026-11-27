@@ -1,139 +1,75 @@
-<p align="center">
-  <img src="handset/web/logo.svg" width="128" alt="Pane">
-</p>
-
-<h1 align="center">Pane</h1>
+<h1 align="center">Ledge</h1>
 
 <p align="center">
-  <b>Mirror and control an iPhone from Windows.</b>
+  <b>Your iPhone, living on the edge of your Windows desktop.</b><br>
+  Click it with the mouse, type on it with the keyboard, spin it in 3D, tuck it away.
 </p>
 
 <p align="center">
-  <a href="https://github.com/teyboxv1/pane-iphone-mirror-windows/releases/latest"><img src="https://img.shields.io/badge/download-Pane.exe-0a84ff" alt="Download Pane.exe"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-555555" alt="Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-555555" alt="Windows">
+  <img src="https://img.shields.io/badge/iOS-27%2B-555555" alt="iOS 27+">
   <img src="https://img.shields.io/badge/license-GPL--3.0-555555" alt="GPL-3.0">
 </p>
 
 <p align="center">
-  <img src="docs/PaneGIF-ezgif.com-optimize.gif" width="900" alt="Pane mirroring an iPhone on Windows">
+  <img src="docs/ledge.gif" width="320" alt="Ledge: the iPhone widget on a Windows desktop">
 </p>
 
-Pane is iPhone screen mirroring for Windows, a scrcpy for iPhone: the phone's screen on the PC, controlled with the mouse and keyboard, with no jailbreak, no Mac, and no app installed on the phone. Video and input stay on your own computer.
+> **Ledge is a fork of [Pane](https://github.com/teyboxv1/pane-iphone-mirror-windows) by
+> [teyboxv1](https://github.com/teyboxv1).** Pane does the hard part: the live iPhone picture,
+> touch, keyboard and buttons over USB or Wi-Fi, with no jailbreak, no Mac and nothing installed on
+> the phone. Ledge adds a desktop widget on top of it. If you like Ledge, please star Pane too.
 
-Live video needs **iOS / iPadOS 27 or newer**. On iOS 26 and older the phone can connect, but it sends no picture.
+## What Ledge adds
 
-It focuses on:
+- **A real 3D iPhone on your desktop.** No window, no frame: a transparent, always-on-top phone
+  with the live screen on its display. Drag it anywhere, spin it to see the back.
+- **It shows up when your iPhone is near.** When the phone appears on the network the widget slides
+  out from the screen edge; when it leaves, the widget hides.
+- **Tuck it away.** Push it into the screen edge and only a sliver stays; click the sliver and it
+  slides back. While tucked, the screen stream stops, so the iPhone's camera is free for calls.
+- **Working side buttons.** Volume, mute and the side button on the 3D model press the real buttons.
+- **Mouse = finger, keyboard = keyboard.** Click and scroll on the screen, type with the PC keyboard
+  (everything Pane already does, now on the widget).
 
-* **lightness** — one portable `Pane.exe`, no installer and no account
-* **picture** — the iPhone display as a live HEVC stream, decoded in the browser
-* **control** — mouse taps and swipes, keyboard typing, and the hardware buttons
-* **privacy** — no cloud, no telemetry, no internet account
-* **freedom** — free and open source
+## Requirements
 
-Its features include:
+- Windows 10 or 11
+- iPhone on **iOS 27 or newer** (older iOS connects but sends no picture; this is a Pane limit)
+- Apple Mobile Device Support (comes with iTunes or the Apple Devices app)
+- Python 3.11+ and Node.js 20+ to run from source
 
-* USB mirroring
-* Wi-Fi mirroring after a one-time cable pairing
-* tap, long-press, drag, and swipe
-* keyboard input, including Ctrl+C / Ctrl+V / Ctrl+A / Ctrl+Z as the matching shortcuts
-* Home, App Switcher, Lock, Siri, volume, mute, Notification Center, and Control Center
-* fit, zoom, rotate, and full-screen touch view
-* restart if the picture stalls
-
-## Prerequisites
-
-The iPhone or iPad must run **iOS / iPadOS 27 or newer**. That is the minimum for a picture.
-
-**Developer Mode** must be on: *Settings → Privacy & Security → Developer Mode*.
-
-On **iOS 26 and older** the phone can still connect, and touch or keyboard input may work, but Apple does not send video frames. The screen stays black. Update to iOS 27 or newer for a picture.
-
-You also need:
-
-* Windows 10 or Windows 11 (64-bit)
-* [Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k) (or iTunes) from the Microsoft Store, for the USB driver
-* Google Chrome or Microsoft Edge, which Pane uses as its window
-
-Unlock the iPhone and tap **Trust This Computer** the first time you plug it in.
-
-## Get the app
-
-**Windows**
-
-Download [`Pane.exe`](https://github.com/teyboxv1/pane-iphone-mirror-windows/releases/latest) from the latest release and run it. No Python install is required for the executable.
-
-**From source**
+## Run from source
 
 ```powershell
-git clone https://github.com/teyboxv1/pane-iphone-mirror-windows.git
-cd pane-iphone-mirror-windows
-pip install -r requirements.txt
-python -m handset.server
+git clone https://github.com/<you>/ledge
+cd ledge
+py -3 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+cd shell; npm install; cd ..
+widget-setup\setup-widget.cmd
 ```
 
-Open http://127.0.0.1:8765
+`setup-widget.cmd` starts the widget, adds it to autostart and puts a shortcut on the desktop.
+`widget-setup\remove-widget.ps1` undoes all of that. The first connection needs the iPhone on USB once
+to pair (tap **Trust**); after that it also works over Wi-Fi. See [the Pane guide](docs/PANE-README.md)
+for pairing, Developer Mode and troubleshooting.
 
-**Build `Pane.exe`**
+## Privacy
 
-```powershell
-pip install pyinstaller pillow
-powershell -ExecutionPolicy Bypass -File packaging\build.ps1
-```
+Like Pane, Ledge has no cloud, no account and no telemetry. Video and input stay on your computer.
+Pairing keys are stored by pymobiledevice3 in your user profile, never in this folder.
 
-The executable is written to `dist\Pane.exe`.
+## Credits
 
-## Must-know tips
+- **[Pane](https://github.com/teyboxv1/pane-iphone-mirror-windows)** by teyboxv1: everything about
+  talking to the iPhone. GPL-3.0.
+- 3D model: "Apple iPhone 13 Pro Max" by DatSketch, CC BY 4.0 (see
+  `handset/web/vendor/models/CREDITS.txt`).
+- Studio light: "Studio Small 09", Poly Haven, CC0. three.js, MIT.
 
-* Plug in the cable and choose **Cable** for the first connection. That is the stable path.
-* Choose **Wi-Fi** only after **Set up Wi-Fi**, with the cable unplugged, the phone unlocked, and both devices on the same private network.
-* A VPN, or a router that isolates wireless clients, hides the iPhone from Wi-Fi discovery. USB does not use that discovery.
-* Right-click on the mirror sends Home.
-* Drag up from the bottom edge for Home. Pause before release for the App Switcher.
-* Quit Camera, Voice Memos, or any app using the microphone before you start. iOS will not stream the display while one of those is in front.
-
-## Controls
-
-| On the PC | On the iPhone |
-| --- | --- |
-| Left click / drag | Tap / swipe |
-| Right click | Home |
-| Keyboard | Types into the focused field |
-| Ctrl+C / V / X / A / Z | Copy / Paste / Cut / Select all / Undo |
-| Side buttons on the frame | Lock, volume, mute |
-
-## How it works
-
-Pane uses [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) to open the same kind of tunnel Xcode uses, over USB or over Wi-Fi after pairing. On iOS 27 or newer the phone sends the display as HEVC. Chrome or Edge decodes it. Touches, buttons, and keystrokes go back as HID events. Everything listens on `127.0.0.1`.
-
-```
-iPhone ── USB or Wi-Fi ──▶ Pane ──▶ window (video + input)
-```
-
-## FAQ
-
-**Does it work on iOS 26?**
-No picture. iOS 27 is the minimum for video. Older versions can connect and may accept input, but they do not send frames.
-
-**Do I need a jailbreak or a Mac?**
-No.
-
-**Does it work without a cable?**
-Yes, after one USB pairing, on the same Wi-Fi, with the iPhone unlocked.
-
-**Is anything uploaded?**
-No. The video and input stay between the iPhone and the PC.
-
-**Windows SmartScreen warns about `Pane.exe`.**
-The file is not code-signed yet. Choose *More info → Run anyway*, or build it from source.
-
-## Contact
-
-Open a [GitHub issue](https://github.com/teyboxv1/pane-iphone-mirror-windows/issues) for bug reports and questions. For a black screen, check the iOS version first.
+Ledge is not affiliated with or endorsed by Apple. iPhone is a trademark of Apple Inc.
 
 ## License
 
-Copyright (C) Pane contributors
-
-Pane is licensed under the [GNU General Public License v3.0](LICENSE).
-
-Not affiliated with or endorsed by Apple Inc. iPhone, iPad, iOS, and iPadOS are trademarks of Apple Inc.
+GPL-3.0, same as Pane. See [LICENSE](LICENSE).

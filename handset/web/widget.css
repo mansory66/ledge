@@ -1,0 +1,134 @@
+/* The widget is the phone itself, rendered by three.js into #gl; the window is cut to its outline.
+   Only the context menu and the tucked-state click target live in the DOM. */
+:root {
+  --label: #f2f2f7;
+  --danger: #ff453a;
+  --menu: rgba(44, 44, 46, 0.86);
+  font: 400 13px/1.35 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  color: var(--label);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #9fa1a5; /* same as the renderer's clear colour */
+}
+
+body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Electron shell: a truly transparent window, the phone casts a soft shadow on the desktop */
+html.shell,
+html.shell body {
+  background: transparent;
+}
+
+#gl {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  outline: none;
+}
+
+#gl.turning {
+  cursor: grabbing;
+}
+
+#gl.over-screen {
+  cursor: default;
+}
+
+#gl.over-key {
+  cursor: pointer;
+}
+
+/* iOS-style context menu, opened by right-clicking the phone's body */
+.menu {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  top: 50%;
+  width: 250px;
+  transform: translate(-50%, -50%);
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--menu);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  animation: menu-in 140ms ease-out;
+}
+
+.menu button {
+  display: block;
+  width: 100%;
+  padding: 11px 16px;
+  border: 0;
+  border-top: 0.5px solid rgba(84, 84, 88, 0.65);
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu button:first-child {
+  border-top: 0;
+}
+
+.menu button:hover,
+.menu button:focus-visible {
+  background: rgba(255, 255, 255, 0.09);
+  outline: none;
+}
+
+.menu .danger {
+  color: var(--danger);
+}
+
+.menu .credits {
+  margin: 0;
+  padding: 8px 16px 10px;
+  border-top: 0.5px solid rgba(84, 84, 88, 0.65);
+  font-size: 11px;
+  line-height: 1.35;
+  color: rgba(235, 235, 245, 0.45);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.94);
+  }
+}
+
+/* tucked: the sliver is one target that slides the phone back out */
+.shield {
+  position: absolute;
+  z-index: 7;
+  display: none;
+  cursor: pointer;
+}
+
+body:not([data-mode="out"]) .shield {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu {
+    animation: none;
+  }
+}

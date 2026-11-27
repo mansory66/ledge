@@ -54,3 +54,22 @@ body {
 .mirror-status.warn {
   color: #ff9f0a;
 }
+
+/* inside the phone widget the status is shown by the widget itself */
+.widget .mirror-status {
+  display: none;
+}
+
+/* in the widget the picture fills the phone's screen exactly, whatever size it had when it loaded */
+html.widget body {
+  display: block;
+}
+
+html.widget #c {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none;
+  max-height: none;
+}
