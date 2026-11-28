@@ -27,13 +27,16 @@ const HDRI_URL = "/vendor/env/studio_small_09_2k.hdr";
 // "Apple iPad Pro" by DatSketch is CC BY-NC: it stays on this PC (git-ignored), not redistributed.
 const DEVICES = {
   iphone: { url: MODEL_URL, mm: { W: 71.5, H: 146.7, D: 7.65, R: 11.3, BAND: 1.0, BEZEL: 2.43, BEVEL: 0.65 } },
-  // The file is the 12.9" iPad Pro (2020): it is narrowed so its screen takes the 11" picture's
-  // shape (1668 x 2388) exactly, which lands the body at 175 x 248 mm (the real 11" is 178.5 x 247.6).
+  // The file is the 12.9" iPad Pro (2020). Each axis is scaled to the real 11" body (178.5 x 247.6 x
+  // 5.9 mm) and the picture fills exactly the 11" panel's lit area (160.6 x 229.9 mm, the same shape
+  // as the 2388 x 1668 stream), with iPadOS's own 18 pt display corners (3.5 mm).
   ipad: {
     url: "/vendor/models/ipadpro/apple_ipad_pro.glb",
-    screenAspect: 1668 / 2388,
-    body: { color: 0x8a8c91, metalness: 0.9, roughness: 0.42 }, // anodised Space Gray aluminium
-    mm: { W: 175.3, H: 247.6, D: 5.5, R: 18.0, BAND: 1.0, BEZEL: 6.9, BEVEL: 0.6 },
+    real: { W: 178.5, H: 247.6, D: 5.9 },
+    display: { w: 160.6, h: 229.9, r: 3.5 },
+    frontGlass: true,
+    body: { color: 0x8a8c91, metalness: 0.5, roughness: 0.55 }, // bead-blasted, anodised Space Gray aluminium
+    mm: { W: 178.5, H: 247.6, D: 5.9, R: 18.0, BAND: 1.0, BEZEL: 8.9, BEVEL: 0.6 },
   },
 };
 let device = "iphone"; // set from the host's geometry before the model loads
@@ -350,7 +353,7 @@ async function loadModel() {
   const model = new THREE.Group();
   model.attach(copy);
   model.updateMatrixWorld(true);
-  const bodyNode = findNode(copy, device === "ipad" ? /iPad Pro 2020_Body/i : /phone.?body/i) || copy;
+  const bodyNode = findNode(copy, device === "ipad" ? /iPad[ _]Pro[ _]2020_Body/i : /phone.?body/i) || copy;
   // stand it up: the thinnest axis becomes z (towards the viewer), the long side y
   {
     const s = sizeOf(bodyNode);
@@ -378,10 +381,11 @@ async function loadModel() {
   if (Math.abs(sc.x) > Math.abs(sc.z)) model.rotation.y = sc.x > 0 ? -Math.PI / 2 : Math.PI / 2;
   else if (sc.z < 0) model.rotation.y = Math.PI;
   model.updateMatrixWorld(true);
-  const aspect = DEVICES[device].screenAspect;
-  if (aspect && model.rotation.y % Math.PI === 0) {
-    const s0 = new THREE.Box3().setFromObject(screenMesh).getSize(new THREE.Vector3());
-    model.scale.x *= (aspect * s0.y) / s0.x;
+  const real = DEVICES[device].real;
+  if (real && model.rotation.y % Math.PI === 0) {
+    const b0 = new THREE.Box3().setFromObject(bodyNode).getSize(new THREE.Vector3());
+    model.scale.x *= real.W / b0.x;
+    model.scale.z *= real.D / b0.z;
     model.updateMatrixWorld(true);
   }
   copy.traverse((o) => {
@@ -413,7 +417,36 @@ async function loadModel() {
   const w = sb.max.x - sb.min.x;
   const h = sb.max.y - sb.min.y;
   surface = { mesh: screenMesh, x0: sb.min.x, y0: sb.min.y, w, h, disp: { x: 0, y: 0, w, h, r: 0 }, painted: false };
+  const lit = DEVICES[device].display;
+  if (lit && lit.w <= w && lit.h <= h) surface.disp = { x: (w - lit.w) / 2, y: (h - lit.h) / 2, w: lit.w, h: lit.h, r: lit.r };
+  if (DEVICES[device].frontGlass) {
+    let front = screenMesh;
+    copy.traverse((o) => {
+      if (front === screenMesh && o.isMesh && /bezel/i.test(`${o.name} ${o.parent?.name} ${o.material?.name}`)) front = o;
+    });
+    const fb = new THREE.Box3().setFromObject(front);
+    const fw = fb.max.x - fb.min.x;
+    const fh = fb.max.y - fb.min.y;
+    const glass = new THREE.Mesh(new THREE.ShapeGeometry(roundedRect(fw - 0.2, fh - 0.2, cornerRadius(front, fb) - 0.1), 64), coverGlass);
+    glass.position.set((fb.min.x + fb.max.x) / 2, (fb.min.y + fb.max.y) / 2, fb.max.z + 0.12);
+    const wrap = new THREE.Group();
+    wrap.add(model, glass);
+    return wrap;
+  }
   return model;
+}
+
+// The corner radius of a flat rounded-rect mesh: its vertex nearest the box's corner sits
+// r * (sqrt 2 - 1) from it.
+function cornerRadius(mesh, box) {
+  const pos = mesh.geometry.attributes.position;
+  const v = new THREE.Vector3();
+  let best = Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    best = Math.min(best, Math.hypot(box.max.x - v.x, box.max.y - v.y));
+  }
+  return Math.max(0.5, best / (Math.SQRT2 - 1));
 }
 
 let ipadBodyMat = null;
@@ -581,7 +614,7 @@ let landscape = false;
 
 function sizeScreen() {
   if (!geo || !surface) return;
-  pxPerMm = (geo.long / MM.H) * Math.min(devicePixelRatio, 2);
+  pxPerMm = (geo.long / MM.H) * Math.min(Math.max(2, devicePixelRatio * 1.5), 3);
   screenCanvas.width = Math.round(surface.w * pxPerMm);
   screenCanvas.height = Math.round(surface.h * pxPerMm);
   const w = Math.round(surface.disp.w * pxPerMm);
@@ -635,7 +668,9 @@ function paintFrame(frame, src) {
     pctx.restore();
   }
   hasPicture = true;
-  if (src.landscape !== landscape) setLandscape(src.landscape);
+  // also when the host still has the other way (the page started over, e.g. on a device switch)
+  const hostOff = geo && !!geo.landscape !== src.landscape && performance.now() - orientAt > 2000;
+  if (src.landscape !== landscape || hostOff) setLandscape(src.landscape);
   paintScreen();
 }
 
@@ -748,8 +783,10 @@ function isFront() {
   return Math.abs(yaw) < 0.01 && Math.abs(pitch) < 0.01 && !turning && !spin && !homing;
 }
 
+let orientAt = 0;
 function setLandscape(on) {
   landscape = on;
+  orientAt = performance.now();
   rollTarget = on ? 90 : 0;
   post("/api/widget/orientation", { landscape: on });
   paintScreen();
@@ -899,13 +936,16 @@ let loadedSession = null;
 let restartTimer = 0;
 // The stream's screen shape says what is connected: an iPhone is ~2.2:1, an iPad ~1.4:1.
 let reportedDevice = null;
+let reportedAt = 0;
 function detectDevice(frame) {
   const d = stream.display || { width: frame.displayWidth, height: frame.displayHeight };
   if (!d.width || !d.height || !geo) return;
   const ratio = Math.max(d.width, d.height) / Math.min(d.width, d.height);
   const seen = ratio < 1.75 ? "ipad" : "iphone";
-  if (seen === (geo.device || "iphone") || seen === reportedDevice) return;
+  if (seen === (geo.device || "iphone")) return;
+  if (seen === reportedDevice && performance.now() - reportedAt < 3000) return; // told it already
   reportedDevice = seen;
+  reportedAt = performance.now();
   post("/api/widget/device", { device: seen });
 }
 
@@ -1281,6 +1321,11 @@ function tuck(reason) {
 function openMenu() {
   menu.hidden = false;
   menu.querySelector("[data-act=front]").hidden = isFront();
+  const sw = st && st.switch;
+  const item = menu.querySelector("[data-act=switch]");
+  item.hidden = !sw;
+  if (sw) item.textContent = `Switch to ${sw.name || (sw.kind === "ipad" ? "iPad" : sw.kind === "iphone" ? "iPhone" : "the other device")}`;
+  for (const p of menu.querySelectorAll(".credits")) p.hidden = p.dataset.for !== device;
   menu.querySelector("button:not([hidden])").focus({ preventScroll: true });
 }
 function closeMenu() {

@@ -74,7 +74,7 @@ DEVICES = {
         },
     },
     "ipad": {  # iPad Pro 11-inch (2018-2021): flat sides, top button, volume on the right
-        "w": 175.3, "h": 247.6, "d": 5.5, "corner": 0.100, "camera": 1.3,
+        "w": 178.5, "h": 247.6, "d": 5.9, "corner": 0.100, "camera": 1.3,
         "height_share": 0.74, "max_long": 860,
         "buttons": {
             "volume-up": ("right", 0.055, 0.125),
@@ -627,6 +627,7 @@ class Setup(threading.Thread):
         self.pair_tried: set[str] = set()
         self.wifi_ready_until = 0.0
         self.next_net = 0.0
+        self.seen: dict[str, dict] = {}  # udid -> {"kind", "name", "at"}: trusted devices on the network
 
     NET_EVERY = 30.0
 
@@ -647,6 +648,12 @@ class Setup(threading.Thread):
             async for _ip, lockdown in get_mobdev2_lockdowns(only_paired=True, timeout=6):
                 try:
                     udid = lockdown.udid
+                    values = lockdown.all_values or {}
+                    self.seen[udid] = {
+                        "kind": "ipad" if "ipad" in str(values.get("DeviceClass", "")).lower() else "iphone",
+                        "name": values.get("DeviceName"),
+                        "at": time.time(),
+                    }
                     if udid in paired or udid in self.pair_tried:
                         continue
                     if not await lockdown.get_developer_mode_status():
@@ -708,6 +715,8 @@ class Setup(threading.Thread):
             if wifi_paired_udids():
                 return "wifi-ready" if time.time() < self.wifi_ready_until else None
             return "plug" if driver_status().get("ready") else "driver"
+        if time.time() >= self.next_net:
+            self._network_step(paired)  # the others on the network: they can be switched to
         udid = usb[0]
         dev = developer_mode_enabled(udid)
         if dev is None:  # lockdown refused: not trusted yet, or locked
@@ -754,6 +763,12 @@ class Widget:
         self.device = self._load_device()  # "iphone" or "ipad": the page tells which from the stream
         self.last_udid = self._load_value("udid")  # the device shown last: tried first next time
         self.pick_i = 0
+        self.kinds: dict = self._load_value("kinds") or {}  # udid -> "iphone" | "ipad", as shown
+        self.chosen: str | None = None  # picked from the menu: wins over the cable while it answers
+        self.chosen_tries = 0
+        self.switch_i = 0
+        self.targets: list[dict] = []  # what the menu can switch to
+        self.targets_at = 0.0
 
     # called from HTTP threads
     def handle(self, action: str, payload: dict) -> dict:
@@ -779,7 +794,7 @@ class Widget:
             if self.geo is not None and self.mode in {"out", "tucked"}:
                 self.win.set_region(self.geo, None if self.mode == "out" else self.monitor.rect, self.shape)
             return {"ok": True}
-        if action in {"out", "tuck", "peek", "unpeek", "drag", "quit", "restart", "orientation", "device"}:
+        if action in {"out", "tuck", "peek", "unpeek", "drag", "quit", "restart", "orientation", "device", "switch"}:
             self.cmds.put((action, payload))
             return {"ok": True}
         return {"ok": False, "error": "unknown widget action"}
@@ -793,6 +808,7 @@ class Widget:
             "wallpaper": self.wallpaper()[1],
             "screen": {k: screen.get(k) for k in ("phase", "error", "note", "transport", "iosMajor", "session")},
             "setup": self.setup.stage,
+            "switch": self._switch_label(),
         }
 
     def wallpaper(self) -> tuple[Path | None, str | None]:
@@ -861,9 +877,20 @@ class Widget:
                 self.after_drag()
         elif cmd == "metrics":
             self.relayout()
+        elif cmd == "switch":
+            targets = self._targets()
+            if targets:
+                self.switch_to(targets[self.switch_i % len(targets)])
+                self.switch_i += 1
         elif cmd == "device":
             device = str(arg.get("device") or "")
-            if device in DEVICES and device != self.device:
+            udid = screen_status().get("udid")
+            if self.stopping:
+                pass  # the last frames of the device being left
+            elif device in DEVICES and udid and self.kinds.get(udid) != device:
+                self.kinds[udid] = device
+                self._save_center()
+            if device in DEVICES and device != self.device and not self.stopping:
                 log.info("device is now %s", device)
                 self.device = device
                 self._save_center()
@@ -900,11 +927,17 @@ class Widget:
             self.mode = "hidden"
             self.win.shown = False
 
+        if now >= self.targets_at:
+            self.targets_at = now + 3
+            self.targets = self._targets()
+
         phase = screen_status()["phase"]
         if self.mode == "out":
             if phase == "running":
                 self.retry = 5.0
                 udid = screen_status().get("udid")
+                if udid and udid == self.chosen:
+                    self.chosen_tries = 3
                 if udid and udid != self.last_udid:
                     self.last_udid = udid
                     self._save_center()
@@ -922,6 +955,56 @@ class Widget:
             stop_screen()
         finally:
             self.stopping = False
+
+    # switching between devices
+    def _targets(self) -> list[dict]:
+        """Devices that could be shown instead of the current one: on the cable, or seen on the
+        network in the last ~100 s (the setup thread looks every 30 s)."""
+        status = screen_status()
+        current = status.get("udid") if status["phase"] in {"starting", "running"} else self.last_udid
+        found: dict[str, dict] = {}
+        try:
+            for d in list_devices():
+                if d.get("connection", "USB") == "USB" and d.get("udid"):
+                    found[d["udid"]] = {"udid": d["udid"], "kind": self.kinds.get(d["udid"]), "name": None}
+        except (MuxError, OSError):
+            pass
+        now = time.time()
+        for udid, info in list(self.setup.seen.items()):
+            if now - info["at"] < 100:
+                found[udid] = {"udid": udid, "kind": info["kind"], "name": info["name"]}
+        found.pop(current, None)
+        return sorted(found.values(), key=lambda t: t["udid"])
+
+    def _switch_label(self) -> dict | None:
+        """What the menu's switch item names: the kind, or the device's own name when it is the
+        same kind as the one shown (two iPhones)."""
+        if not self.targets:
+            return None
+        t = self.targets[self.switch_i % len(self.targets)]
+        return {"kind": t["kind"], "name": t["name"] if t["kind"] in {None, self.device} else None}
+
+    def switch_to(self, target: dict) -> None:
+        udid = target["udid"]
+        log.info("switching to %s (%s)", udid, target.get("kind"))
+        self.chosen, self.chosen_tries = udid, 3
+        self.last_udid = udid
+        if target.get("kind") in DEVICES and target["kind"] != self.device:
+            self.device = target["kind"]
+            self.relayout(force=True)  # the page starts over with that device's model
+        self._save_center()
+        self.targets_at = 0.0
+        self.stopping = True
+
+        def run() -> None:
+            try:
+                stop_screen(wait=6)
+            finally:
+                self.stopping = False
+                self.retry = 5.0
+                self.next_try = 0.0  # tick starts the chosen one
+
+        threading.Thread(target=run, name="pane-switch", daemon=True).start()
 
     # placement
     def ensure_window(self) -> bool:
@@ -1082,6 +1165,9 @@ class Widget:
         start_screen pick it), then the one shown last, then the others in turn."""
         from handset.wifi import wifi_paired_udids
 
+        if self.chosen and self.chosen_tries > 0:
+            self.chosen_tries -= 1
+            return self.chosen
         try:
             if any(d.get("connection", "USB") == "USB" for d in list_devices()):
                 return None
@@ -1109,7 +1195,7 @@ class Widget:
         return device if device in DEVICES else "iphone"
 
     def _save_center(self) -> None:
-        data = {"device": getattr(self, "device", "iphone"), "udid": getattr(self, "last_udid", None)}
+        data = {"device": getattr(self, "device", "iphone"), "udid": getattr(self, "last_udid", None), "kinds": getattr(self, "kinds", {})}
         if self.center:
             data.update(cx=self.center[0], cy=self.center[1])
         try:
