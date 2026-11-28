@@ -5,7 +5,8 @@ promax/apple_iphone_13_pro_max.glb  -- in use, own colours
   https://sketchfab.com/3d-models/apple-iphone-13-pro-max-4328dea00e47497dbeac73c556121bc9
   License: CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
 
-ipadpro/apple_ipad_pro.glb  -- in use for iPads, own colour and size (11"); NOT in the repository
+ipadpro/apple_ipad_pro.glb  -- in use for iPads, own colour and size (11"). Not in the source
+  repository; shipped in the Ledge installer under its own licence below (NOT under the GPL).
   "Apple iPad Pro" by DatSketch
   https://sketchfab.com/3d-models/apple-ipad-pro-e5ffb3c80b2d4d6690249f8ee2bdafbe
   License: CC BY-NC 4.0  https://creativecommons.org/licenses/by-nc/4.0/

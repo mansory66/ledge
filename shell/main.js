@@ -3,7 +3,7 @@
 // edges are smooth and the phone can cast a soft shadow on the desktop.
 // Clicks pass through everywhere except over the phone: the host cuts the window's hit area to it.
 const path = require("path");
-const { app, BrowserWindow } = require("electron");
+const { app, BrowserWindow, nativeTheme } = require("electron");
 
 const arg = (name, fallback) => {
   const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -21,9 +21,46 @@ app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
 app.commandLine.appendSwitch("force_high_performance_gpu");
 
+// --mode=setup: the first-run setup window, a plain app window beside the widget (its own
+// profile, so each mode has one instance of its own)
+const mode = arg("mode", "widget");
+if (mode === "setup") app.setPath("userData", path.join(app.getPath("appData"), "Ledge Setup"));
+
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
+function openSetup() {
+  const dark = nativeTheme.shouldUseDarkColors;
+  const win = new BrowserWindow({
+    width: 940,
+    height: 640,
+    minWidth: 820,
+    minHeight: 580,
+    title: "Ledge Setup",
+    icon: path.join(__dirname, "ledge.ico"),
+    backgroundColor: dark ? "#101318" : "#f5f6f8",
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: dark ? "#101318" : "#f5f6f8", symbolColor: dark ? "#eceff4" : "#14171f", height: 40 },
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: { spellcheck: false },
+  });
+  win.on("page-title-updated", (e) => e.preventDefault()); // the host finds the window by this title
+  win.loadURL(url);
+  win.once("ready-to-show", () => win.show());
+  app.on("second-instance", () => {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+  nativeTheme.on("updated", () => {
+    const d = nativeTheme.shouldUseDarkColors;
+    win.setTitleBarOverlay({ color: d ? "#101318" : "#f5f6f8", symbolColor: d ? "#eceff4" : "#14171f" });
+  });
+}
+
 app.whenReady().then(() => {
+  if (mode === "setup") return openSetup();
   const win = new BrowserWindow({
     ...bounds,
     title: "Pane Widget",

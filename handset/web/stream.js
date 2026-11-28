@@ -17,6 +17,7 @@ export class MirrorStream {
     this.generation = 0;
     this.abort = null;
     this.display = null; // the iPhone's real screen size: frames can be padded past it
+    this.rotation = 0; // clockwise degrees that turn the frames upright: the device turned (0/90/180/-90)
     this.collapse = null; // picture shrunk into the top-left corner under fast motion
     this.lastCollapseCheck = 0;
     this.det = document.createElement("canvas");
@@ -213,6 +214,7 @@ export class MirrorStream {
     const info = await this.codec(generation);
     if (!info || generation !== this.generation) return;
     this.display = info.display;
+    this.rotation = (info.display && info.display.rotation) || 0;
     const config = { codec: info.codec, description: info.description, optimizeForLatency: true };
     const support = await VideoDecoder.isConfigSupported({ codec: info.codec, description: info.description });
     if (!support.supported) {
@@ -294,10 +296,17 @@ export class MirrorStream {
           try {
             const cfg = JSON.parse(new TextDecoder().decode(data));
             if (cfg.display && cfg.display.width > 0) this.display = cfg.display;
+            if (cfg.display) this.rotation = cfg.display.rotation || 0;
           } catch (_) {}
           continue;
         }
-        if (type === 4) continue; // rotation notice
+        if (type === 4) {
+          // the device was turned: how far its frames now turn to stand upright
+          try {
+            this.rotation = JSON.parse(new TextDecoder().decode(data)).rotation || 0;
+          } catch (_) {}
+          continue;
+        }
         if (type === 2) {
           fresh();
           needsResync = false;

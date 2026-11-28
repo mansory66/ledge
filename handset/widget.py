@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -627,7 +628,8 @@ class Setup(threading.Thread):
         self.pair_tried: set[str] = set()
         self.wifi_ready_until = 0.0
         self.next_net = 0.0
-        self.seen: dict[str, dict] = {}  # udid -> {"kind", "name", "at"}: trusted devices on the network
+        self.seen: dict[str, dict] = {}  # udid -> {"kind", "name", "at", ...}: trusted devices on the network
+        self.usb: dict | None = None  # the device on the cable: {"udid", "dev"} (dev None: not trusted yet)
 
     NET_EVERY = 30.0
 
@@ -649,9 +651,17 @@ class Setup(threading.Thread):
                 try:
                     udid = lockdown.udid
                     values = lockdown.all_values or {}
+                    try:
+                        devmode = bool(await lockdown.get_developer_mode_status())
+                    except Exception:
+                        devmode = None
                     self.seen[udid] = {
                         "kind": "ipad" if "ipad" in str(values.get("DeviceClass", "")).lower() else "iphone",
                         "name": values.get("DeviceName"),
+                        "type": values.get("ProductType"),
+                        "version": values.get("ProductVersion"),
+                        "devmode": devmode,
+                        "ip": _ip,
                         "at": time.time(),
                     }
                     if udid in paired or udid in self.pair_tried:
@@ -707,6 +717,7 @@ class Setup(threading.Thread):
             usb = []
         paired = wifi_paired_udids()
         if not usb:
+            self.usb = None
             # Apple's USB service does not always hand a device to other programs (seen with an
             # iPad Pro on USB-C). A device this PC was trusted by is still reachable on Wi-Fi.
             net = self._network_step(paired) if time.time() >= self.next_net else None
@@ -719,6 +730,7 @@ class Setup(threading.Thread):
             self._network_step(paired)  # the others on the network: they can be switched to
         udid = usb[0]
         dev = developer_mode_enabled(udid)
+        self.usb = {"udid": udid, "dev": dev}
         if dev is None:  # lockdown refused: not trusted yet, or locked
             return "trust"
         if dev is False:
@@ -733,6 +745,84 @@ class Setup(threading.Thread):
             if result.get("ok"):
                 self.wifi_ready_until = time.time() + 25
         return "wifi-ready" if time.time() < self.wifi_ready_until else None
+
+
+# --- first-run helpers -------------------------------------------------------------
+
+SETUP_TITLE = "Ledge Setup"
+
+
+def _wifi_paired() -> list[str]:
+    from handset.wifi import wifi_paired_udids
+
+    return wifi_paired_udids()
+
+
+def _major(version) -> int | None:
+    try:
+        return int(str(version).split(".")[0])
+    except (TypeError, ValueError):
+        return None
+
+
+_MODEL_NAMES: dict[str, str] | None = None
+
+
+def _model_name(product_type) -> str | None:
+    """iPhone14,2 -> iPhone 13 Pro (the network adds nothing a person would say: no "Cellular")."""
+    global _MODEL_NAMES
+    if not product_type:
+        return None
+    if _MODEL_NAMES is None:
+        try:
+            from pymobiledevice3.irecv_devices import IRECV_DEVICES
+
+            _MODEL_NAMES = {d.product_type: d.display_name for d in IRECV_DEVICES}
+        except Exception:
+            _MODEL_NAMES = {}
+    name = _MODEL_NAMES.get(str(product_type), str(product_type))
+    for tail in (", Cellular)", ", WiFi)", ", Wi-Fi)"):
+        name = name.replace(tail, ")")
+    return name.replace(" (Cellular)", "").replace(" (WiFi)", "")
+
+
+_public_cache: tuple[float, list[str]] = (0.0, [])
+
+
+def _public_networks() -> list[str]:
+    """Networks Windows treats as Public (it blocks device discovery there), checked every 15 s."""
+    global _public_cache
+    if time.time() - _public_cache[0] < 15:
+        return _public_cache[1]
+    names: list[str] = []
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Public' | ForEach-Object InterfaceAlias"],
+            capture_output=True, text=True, timeout=6, creationflags=0x08000000,  # CREATE_NO_WINDOW
+        )
+        from handset.wifi import _VPN_ADAPTER as VPN_NAME_RE
+
+        overlay = re.compile(r"radmin|hamachi|zerotier|tailscale|vethernet|virtualbox|vmware", re.I)
+        names = [n.strip() for n in out.stdout.splitlines() if n.strip() and not VPN_NAME_RE.search(n) and not overlay.search(n)]
+    except (OSError, subprocess.SubprocessError, ImportError):
+        pass
+    _public_cache = (time.time(), names)
+    return names
+
+
+def install_apple_driver() -> dict:
+    """Apple's USB driver ships with iTunes. Install it with winget (it asks for administrator
+    rights itself); without winget, open Apple's download page instead."""
+    import shutil
+
+    winget = shutil.which("winget")
+    if winget:
+        args = "install --id Apple.iTunes -e --silent --accept-package-agreements --accept-source-agreements"
+        ok = ctypes.windll.shell32.ShellExecuteW(None, "runas", winget, args, None, 0) > 32  # hidden
+        if ok:
+            return {"ok": True, "how": "winget"}
+    os.startfile("https://www.apple.com/itunes/download/win64")  # noqa: S606
+    return {"ok": True, "how": "browser"}
 
 
 # --- the widget -------------------------------------------------------------------
@@ -769,6 +859,9 @@ class Widget:
         self.switch_i = 0
         self.targets: list[dict] = []  # what the menu can switch to
         self.targets_at = 0.0
+        self.setup_done = bool(self._load_value("setup_done"))  # the first-run window was finished once
+        self.setup_proc: subprocess.Popen | None = None
+        self._info_cache: dict[str, tuple[float, dict]] = {}
 
     # called from HTTP threads
     def handle(self, action: str, payload: dict) -> dict:
@@ -793,6 +886,18 @@ class Widget:
             self.shape = _clean_polys(payload.get("polys"))
             if self.geo is not None and self.mode in {"out", "tucked"}:
                 self.win.set_region(self.geo, None if self.mode == "out" else self.monitor.rect, self.shape)
+            return {"ok": True}
+        if action == "setup-state":
+            return self.setup_state()
+        if action == "setup-open":
+            self.open_setup()
+            return {"ok": True}
+        if action == "setup-driver":
+            return install_apple_driver()
+        if action == "setup-done":
+            self.setup_done = True
+            self._save_center()
+            self.cmds.put(("out", {}))
             return {"ok": True}
         if action in {"out", "tuck", "peek", "unpeek", "drag", "quit", "restart", "orientation", "device", "switch"}:
             self.cmds.put((action, payload))
@@ -839,6 +944,8 @@ class Widget:
     def run(self) -> None:
         self.presence.start()
         self.setup.start()
+        if not self.setup_done and not _wifi_paired():
+            self.open_setup()  # a first run: the setup window walks through it
         self.presence.first_round.wait(12)
         self.present = self.presence.present()
         if self.present:
@@ -955,6 +1062,103 @@ class Widget:
             stop_screen()
         finally:
             self.stopping = False
+
+    # the first-run setup window
+    def open_setup(self) -> None:
+        """Show the setup window (a second one only brings the first forward)."""
+        if self.setup_proc is not None and self.setup_proc.poll() is None:
+            hwnd = next(iter(_find_windows(SETUP_TITLE)), None)
+            if hwnd:
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+            return
+        url = f"http://{HOST}:{PORT}/setup.html"
+        if ELECTRON.is_file() and (SHELL_DIR / "main.js").is_file():
+            self.setup_proc = subprocess.Popen([str(ELECTRON), str(SHELL_DIR / "main.js"), "--mode=setup", f"--url={url}"], cwd=str(SHELL_DIR))
+        else:
+            os.startfile(url)  # noqa: S606 -- no shell: the default browser shows it
+
+    def setup_state(self) -> dict:
+        """Everything the setup window shows, read fresh (it asks about once a second)."""
+        from handset.device import driver_status
+        from handset.screen import MIN_IOS_MAJOR_FOR_VIDEO
+
+        drv = driver_status()
+        paired = _wifi_paired()
+        usb_now = None
+        try:
+            usb_now = next((d["udid"] for d in list_devices() if d.get("connection", "USB") == "USB" and d.get("udid")), None)
+        except (MuxError, OSError):
+            pass
+        known = self.setup.usb if self.setup.usb and self.setup.usb.get("udid") == usb_now else None
+        device = None
+        if usb_now:
+            info = self._device_info(usb_now)
+            dev = known.get("dev") if known else None
+            device = {
+                **info,
+                "udid": usb_now,
+                "cable": True,
+                "checked": known is not None,  # the setup thread has looked at it
+                "trusted": dev is not None,
+                "devmode": dev is True,
+            }
+        else:
+            # no cable: the device set up last, as the network sees it
+            now = time.time()
+            seen = {u: s for u, s in self.setup.seen.items() if now - s["at"] < 100}
+            pick = self.last_udid if self.last_udid in seen else next(iter(seen), None)
+            if pick:
+                s = seen[pick]
+                device = {
+                    "udid": pick,
+                    "cable": False,
+                    "checked": True,
+                    "kind": s["kind"],
+                    "model": _model_name(s.get("type")),
+                    "name": s.get("name"),
+                    "version": s.get("version"),
+                    "trusted": True,
+                    "devmode": s.get("devmode") is not False,
+                }
+        if device:
+            major = _major(device.get("version"))
+            device["major"] = major
+            device["supported"] = major is None or major >= MIN_IOS_MAJOR_FOR_VIDEO
+            device["wifiPaired"] = device["udid"] in paired
+            device["onNetwork"] = device["udid"] in self.setup.seen and time.time() - self.setup.seen[device["udid"]]["at"] < 100
+        screen = screen_status()
+        return {
+            "driver": {"ready": bool(drv.get("ready"))},
+            "minMajor": MIN_IOS_MAJOR_FOR_VIDEO,
+            "device": device,
+            "paired": len(paired),
+            "stage": self.setup.stage,
+            "screen": {k: screen.get(k) for k in ("phase", "transport", "udid", "error")},
+            "publicNetwork": _public_networks(),
+            "done": self.setup_done,
+        }
+
+    def _device_info(self, udid: str) -> dict:
+        """Name, kind, model and system version of the device on the cable (kept a few seconds)."""
+        from handset.device import read_handset
+
+        hit = self._info_cache.get(udid)
+        if hit and time.time() - hit[0] < 4:
+            return hit[1]
+        info: dict = {}
+        try:
+            values = read_handset(udid).get("info") or {}
+            info = {
+                "kind": "ipad" if "ipad" in str(values.get("DeviceClass", "")).lower() else "iphone",
+                "model": _model_name(values.get("ProductType")),
+                "name": values.get("DeviceName"),
+                "version": values.get("ProductVersion"),
+            }
+        except (MuxError, OSError):
+            pass
+        self._info_cache[udid] = (time.time(), info)
+        return info
 
     # switching between devices
     def _targets(self) -> list[dict]:
@@ -1195,7 +1399,12 @@ class Widget:
         return device if device in DEVICES else "iphone"
 
     def _save_center(self) -> None:
-        data = {"device": getattr(self, "device", "iphone"), "udid": getattr(self, "last_udid", None), "kinds": getattr(self, "kinds", {})}
+        data = {
+            "device": getattr(self, "device", "iphone"),
+            "udid": getattr(self, "last_udid", None),
+            "kinds": getattr(self, "kinds", {}),
+            "setup_done": getattr(self, "setup_done", False),
+        }
         if self.center:
             data.update(cx=self.center[0], cy=self.center[1])
         try:

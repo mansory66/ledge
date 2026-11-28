@@ -839,8 +839,9 @@ function paintFrame(frame, src) {
   screenDirty = true;
   dirty = true;
   // also when the host still has the other way (the page started over, e.g. on a device switch)
-  const hostOff = geo && !!geo.landscape !== src.landscape && performance.now() - orientAt > 2000;
-  if (src.landscape !== landscape || hostOff) setLandscape(src.landscape);
+  const rot = stream.rotation || 0;
+  const hostOff = geo && !!geo.landscape !== sideways && performance.now() - orientAt > 2000;
+  if (src.landscape !== landscape || rot !== uiRotation || hostOff) setLandscape(src.landscape, rot);
 }
 
 let spinnerAngle = 0;
@@ -940,11 +941,19 @@ function isFront() {
 }
 
 let orientAt = 0;
-function setLandscape(on) {
-  landscape = on;
+let uiRotation = 0; // how far the device's own picture is turned (its UI follows how it is held)
+let sideways = false; // the widget lies on its side
+// Turn the 3D device the way the real one is held: a landscape frame lies a quarter turn on the
+// upright panel, and the device's reported rotation turns its UI further. The model rolls the
+// short way round, so the picture always ends up upright.
+function setLandscape(on, rot = 0) {
+  landscape = on; // the frame's own shape (touches follow the frame)
+  uiRotation = rot;
   orientAt = performance.now();
-  rollTarget = on ? 90 : 0;
-  post("/api/widget/orientation", { landscape: on });
+  const want = (on ? 90 : 0) - rot;
+  rollTarget = roll + ((((want - roll) % 360) + 540) % 360) - 180;
+  sideways = Math.round(Math.abs(rollTarget) / 90) % 2 === 1;
+  post("/api/widget/orientation", { landscape: sideways });
   paintScreen();
 }
 

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ledge Setup</title>
+  <link rel="stylesheet" href="/setup.css">
+</head>
+<body>
+  <header class="bar">
+    <span class="mark">Ledge</span>
+    <span class="bar-title">Setup</span>
+  </header>
+
+  <div class="layout">
+    <nav class="rail" aria-label="Setup steps">
+      <ol id="steps">
+        <li data-step="driver"><span class="num">1</span><span class="label">Apple driver</span></li>
+        <li data-step="connect"><span class="num">2</span><span class="label">Connect</span></li>
+        <li data-step="trust"><span class="num">3</span><span class="label">Trust this computer</span></li>
+        <li data-step="devmode"><span class="num">4</span><span class="label">Developer Mode</span></li>
+        <li data-step="wifi"><span class="num">5</span><span class="label">Wi‑Fi</span></li>
+        <li data-step="unplug"><span class="num">6</span><span class="label">Unplug</span></li>
+      </ol>
+      <p class="rail-foot" id="deviceCard" hidden>
+        <span class="dc-model" id="dcModel"></span>
+        <span class="dc-ver" id="dcVer"></span>
+      </p>
+    </nav>
+
+    <main class="main" id="main" aria-live="polite">
+      <p class="eyebrow" id="eyebrow"></p>
+      <h1 id="title">Getting ready…</h1>
+      <div class="body" id="body"></div>
+      <div class="actions" id="actions"></div>
+      <p class="aside" id="aside"></p>
+    </main>
+
+    <section class="stage" aria-hidden="true">
+      <div class="device" id="device" data-kind="iphone" data-screen="off">
+        <div class="glass">
+          <div class="island"></div>
+          <div class="screen" id="screen"></div>
+        </div>
+        <svg class="cable" viewBox="0 0 40 140" preserveAspectRatio="xMidYMin meet">
+          <rect class="plug" x="12" y="0" width="16" height="22" rx="4"></rect>
+          <path class="wire" d="M20 22 C20 60 20 80 20 140"></path>
+        </svg>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="/setup.js"></script>
+</body>
+</html>
