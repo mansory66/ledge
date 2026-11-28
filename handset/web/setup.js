@@ -158,6 +158,7 @@ function render(s) {
     done: () => ({
       title: `Your ${d.model || one} is on your desktop`,
       body: `<ol class="how">
+               <li>Its sound plays on this computer too. Turn the ${one}'s own volume all the way down to hear it only here; mute it on the computer from the right‑click menu.</li>
                <li>Keep it on a charger. Showing its screen uses battery.</li>
                <li>Set <span class="path">Settings → Display &amp; Brightness → Auto‑Lock</span> to 5 minutes or longer. The picture pauses while it's locked.</li>
                <li>Right‑click the ${one} on your desktop for more, like switching devices.</li>

@@ -1,2 +1,3 @@
 pymobiledevice3>=11.28
 psutil>=5.9.0
+av>=12  # the device's sound (AAC-ELD) decoded on Windows

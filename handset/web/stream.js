@@ -4,6 +4,96 @@
 const MIRROR = "/mirror";
 const MAX_LAG_MS = 120; // the most a frame may wait to smooth out a burst
 
+// The device's sound: /audio.bin carries length-prefixed s16le 48 kHz stereo PCM (decoded from
+// AAC-ELD on the host). Chunks are scheduled back to back a little ahead of the clock, so Wi-Fi
+// bursts don't click; a gap longer than the lead starts the clock over.
+export class MirrorAudio {
+  constructor() {
+    this.ctx = null;
+    this.gain = null;
+    this.gen = 0;
+    this.abort = null;
+    this.next = 0;
+    this.muted = false;
+  }
+
+  start() {
+    this.stop();
+    const gen = ++this.gen;
+    this.run(gen).catch(() => {});
+  }
+
+  stop() {
+    this.gen++;
+    if (this.abort) {
+      this.abort();
+      this.abort = null;
+    }
+  }
+
+  setMuted(on) {
+    this.muted = on;
+    if (this.gain) this.gain.gain.value = on ? 0 : 1;
+  }
+
+  async run(gen) {
+    if (!this.ctx) {
+      this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      this.gain = this.ctx.createGain();
+      this.gain.gain.value = this.muted ? 0 : 1;
+      this.gain.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === "suspended") await this.ctx.resume().catch(() => {});
+    let resp = null;
+    try {
+      resp = await fetch(`${MIRROR}/audio.bin`, { cache: "no-store" });
+    } catch (_) {}
+    if (gen !== this.gen) return;
+    if (resp && resp.ok) {
+      const reader = resp.body.getReader();
+      this.abort = () => reader.cancel().catch(() => {});
+      let buf = new Uint8Array(0);
+      this.next = 0;
+      while (gen === this.gen) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const merged = new Uint8Array(buf.length + value.length);
+        merged.set(buf);
+        merged.set(value, buf.length);
+        buf = merged;
+        while (buf.length >= 4) {
+          const len = (buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3];
+          if (buf.length < 4 + len) break;
+          this.play(buf.subarray(4, 4 + len));
+          buf = buf.subarray(4 + len);
+        }
+      }
+    }
+    // the sound stream ended (a pause, a reconnect): try again while it is wanted
+    if (gen === this.gen) setTimeout(() => gen === this.gen && this.run(gen).catch(() => {}), 1500);
+  }
+
+  play(pcm) {
+    const n = pcm.length >> 2;
+    if (!n) return;
+    const buffer = this.ctx.createBuffer(2, n, 48000);
+    const L = buffer.getChannelData(0);
+    const R = buffer.getChannelData(1);
+    const v = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    for (let i = 0; i < n; i++) {
+      L[i] = v.getInt16(i * 4, true) / 32768;
+      R[i] = v.getInt16(i * 4 + 2, true) / 32768;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(this.gain);
+    const now = this.ctx.currentTime;
+    if (this.next < now + 0.01 || this.next > now + 0.3) this.next = now + 0.08; // 80 ms ahead
+    src.start(this.next);
+    this.next += buffer.duration;
+  }
+}
+
 export class MirrorStream {
   /**
    * onFrame(frame, src) is called (in an animation frame) with the newest VideoFrame and the

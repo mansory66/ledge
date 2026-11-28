@@ -13,7 +13,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { MirrorStream, iphone, sendTouch } from "/stream.js";
+import { MirrorAudio, MirrorStream, iphone, sendTouch } from "/stream.js";
 
 // "Apple iPhone 13 Pro Max" by DatSketch (CC BY 4.0), the user's pick, in its own colours.
 // The earlier sumitsharma model is kept in vendor/models; RECOLOR below is for it only.
@@ -1184,6 +1184,12 @@ const stream = new MirrorStream({
   },
 });
 
+// the device's sound plays while its picture does; muted from the menu (kept across starts)
+const sound = new MirrorAudio();
+try {
+  sound.setMuted(localStorage.getItem("ledge.muted") === "1");
+} catch (_) {}
+
 function syncStream() {
   const s = st.screen;
   const want = st.mode === "out" && s.phase === "running";
@@ -1191,10 +1197,12 @@ function syncStream() {
     loadedSession = s.session;
     live = false;
     stream.start();
+    sound.start();
   } else if (!want && loadedSession !== null) {
     loadedSession = null;
     live = false;
     stream.stop();
+    sound.stop();
     paintScreen();
   }
 }
@@ -1534,6 +1542,7 @@ function tuck(reason) {
 function openMenu() {
   menu.hidden = false;
   menu.querySelector("[data-act=front]").hidden = isFront();
+  menu.querySelector("[data-act=sound]").textContent = sound.muted ? "Unmute sound" : "Mute sound";
   const sw = st && st.switch;
   const item = menu.querySelector("[data-act=switch]");
   item.hidden = !sw;
@@ -1550,6 +1559,12 @@ menu.addEventListener("click", (e) => {
   closeMenu();
   if (act === "front") home();
   else if (act === "tuck") tuck("menu");
+  else if (act === "sound") {
+    sound.setMuted(!sound.muted);
+    try {
+      localStorage.setItem("ledge.muted", sound.muted ? "1" : "0");
+    } catch (_) {}
+  }
   else post(`/api/widget/${act}`);
 });
 addEventListener("keydown", (e) => {

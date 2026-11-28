@@ -77,6 +77,7 @@ app.whenReady().then(() => {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
+      autoplayPolicy: "no-user-gesture-required", // the device's sound plays without a click first
       backgroundThrottling: false,
       spellcheck: false,
     },

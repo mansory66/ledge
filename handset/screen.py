@@ -213,6 +213,9 @@ async def _serve(udid: str, transport: str) -> None:
 
 async def _stream(rsd, udid: str, ScreenStreamServer) -> None:
     from pymobiledevice3.remote.core_device.display_service import is_media_in_use_error
+    from handset.eld import install as install_audio_decoder
+
+    install_audio_decoder()  # the device's sound, decoded with FFmpeg on Windows (/audio.bin)
 
     server = ScreenStreamServer(
         rsd,

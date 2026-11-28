@@ -35,6 +35,9 @@
 - **Tuck it away.** Push it into the screen edge and only a sliver stays; click the sliver and it
   slides back. While tucked, the screen stream stops, so the iPhone's camera is free for calls.
 - **Working side buttons.** Volume, mute and the side button on the 3D model press the real buttons.
+- **Its sound on the PC.** The device's audio plays through the computer, in sync with the picture
+  (no AirPlay to pick). Turn the device's own volume down to hear it only on the PC; mute it from the
+  right-click menu.
 - **Mouse = finger, keyboard = keyboard.** Click and scroll on the screen, type with the PC keyboard
   (everything Pane already does, now on the widget).
 

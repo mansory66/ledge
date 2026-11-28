@@ -26,6 +26,7 @@ hiddenimports = [
     "handset.window",
     "handset.airplay",
     "handset.widget",
+    "handset.eld",
     "psutil",
 ]
 
@@ -44,6 +45,7 @@ for package in (
     "construct",
     "srptools",
     "ifaddr",
+    "av",  # FFmpeg: the device's AAC-ELD sound
 ):
     package_datas, package_binaries, package_hidden = collect_all(package)
     datas += package_datas
