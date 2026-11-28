@@ -106,7 +106,9 @@ const frameTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatTyp
 const composer = new EffectComposer(renderer, frameTarget);
 let gtao = null;
 let renderPass = null;
-const AO = { on: true, intensity: 1.2, radius: 25, thickness: 10, distanceExponent: 1.5, scale: 1 };
+// thickness 1: a thicker guess of what lies behind an edge drew a halo line inside the back,
+// a few mm in from the silhouette; the gaps around the camera and keys still darken
+const AO = { on: true, intensity: 1.2, radius: 25, thickness: 1, distanceExponent: 1.5, scale: 1 };
 function tuneAO() {
   if (!gtao) return;
   gtao.blendIntensity = AO.intensity;
