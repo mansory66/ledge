@@ -34,17 +34,18 @@
 
 ## Download
 
-Grab **`Ledge-windows-x64.zip`** from [Releases](https://github.com/mansory66/ledge/releases/latest),
-unzip it anywhere and double-click `Ledge.exe`. No installer, no account. The first time, connect the
-iPhone by USB, unlock it and tap **Trust**; after that it also works over Wi-Fi.
+Grab **`Ledge-Setup.exe`** from [Releases](https://github.com/mansory66/ledge/releases/latest) and run it.
+It installs everything Ledge needs, including Apple's iPhone driver when it is missing, and starts
+Ledge. A short setup window then walks you through connecting your iPhone or iPad: a cable once,
+**Trust**, Developer Mode, and from then on Wi-Fi.
 
 Windows SmartScreen may warn about an unsigned app: click **More info → Run anyway**.
 
 ## Requirements
 
-- Windows 10 or 11
-- iPhone on **iOS 27 or newer** (older iOS connects but sends no picture; this is a Pane limit)
-- Apple Mobile Device Support (comes with iTunes or the Apple Devices app)
+- Windows 10 or 11, 64-bit
+- iPhone or iPad on **iOS / iPadOS 27 or newer** (older versions connect but send no picture; this is a Pane limit)
+- An internet connection the first time (Ledge prepares the device with Apple's developer image)
 - Python 3.11+ and Node.js 20+ to run from source
 
 ## Run from source
