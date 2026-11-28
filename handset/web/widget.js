@@ -35,6 +35,7 @@ const DEVICES = {
     real: { W: 178.5, H: 247.6, D: 5.9 },
     display: { w: 160.6, h: 229.9, r: 3.5 },
     frontGlass: true,
+    autoHull: true, // the window cut follows the model itself (its corners, camera, buttons)
     body: { color: 0x8a8c91, metalness: 0.5, roughness: 0.55 }, // bead-blasted, anodised Space Gray aluminium
     mm: { W: 178.5, H: 247.6, D: 5.9, R: 18.0, BAND: 1.0, BEZEL: 8.9, BEVEL: 0.6 },
   },
@@ -300,13 +301,119 @@ const RECOLOR = {
   "Material.005": MAT.lensTint, // lens elements
 };
 
-// The display: one canvas texture with the live picture and status text.
-const screenCanvas = document.createElement("canvas");
+// The display. The decoded frame goes straight into a texture, and a small GPU pass draws the
+// display from it at one texel per screen pixel: each pixel is the average of the frame's area
+// under it (sharp text, no shimmer), with the display's rounded corners, the quarter turn of a
+// device on its side, the paused dimming and the status text. (Chrome's own high-quality canvas
+// downscale of a 5-megapixel iPad frame took most of the GPU and halved the frame rate.)
+const screenCanvas = document.createElement("canvas"); // status text only, drawn when it changes
 const sctx = screenCanvas.getContext("2d");
 const screenTex = new THREE.CanvasTexture(screenCanvas);
 screenTex.colorSpace = THREE.SRGBColorSpace;
-screenTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-const screenMat = new THREE.MeshBasicMaterial({ map: screenTex, side: THREE.DoubleSide });
+screenTex.generateMipmaps = false;
+screenTex.minFilter = THREE.LinearFilter;
+
+const frameTex = new THREE.Texture(); // the newest frame, bytes as sent
+frameTex.colorSpace = THREE.NoColorSpace;
+frameTex.flipY = false;
+frameTex.generateMipmaps = false;
+frameTex.minFilter = THREE.LinearFilter;
+frameTex.magFilter = THREE.LinearFilter;
+const picture = document.createElement("canvas"); // only if a frame can't be uploaded directly
+const pctx = picture.getContext("2d");
+let frameSize = [0, 0];
+let frameViaCanvas = false;
+
+const screenRT = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+screenRT.texture.colorSpace = THREE.SRGBColorSpace;
+screenRT.texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+let screenDirty = true;
+
+const displayPass = new THREE.ShaderMaterial({
+  uniforms: {
+    uFrame: { value: frameTex },
+    uText: { value: screenTex },
+    uFrameSize: { value: new THREE.Vector2(1, 1) }, // texels
+    uSize: { value: new THREE.Vector2(1, 1) }, // the screen mesh, mm
+    uDisp: { value: new THREE.Vector4(0, 0, 1, 1) }, // the lit area from the mesh's top-left, mm
+    uRadius: { value: 0 }, // its corners, mm
+    uPxPerMm: { value: 1 },
+    uSrc: { value: new THREE.Vector2(1, 1) }, // the picture's share of the frame, from its top-left
+    uTaps: { value: 1 }, // samples per pixel side: enough to cover the frame's area under it
+    uTurn: { value: 0 },
+    uHasPic: { value: 0 },
+    uDim: { value: 0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D uFrame;
+    uniform sampler2D uText;
+    uniform vec2 uFrameSize;
+    uniform vec2 uSize;
+    uniform vec4 uDisp;
+    uniform float uRadius;
+    uniform float uPxPerMm;
+    uniform vec2 uSrc;
+    uniform float uTaps;
+    uniform float uTurn;
+    uniform float uHasPic;
+    uniform float uDim;
+    varying vec2 vUv;
+
+    vec3 toLinear(vec3 c) {
+      return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+    }
+    float roundBox(vec2 p, vec2 b, float r) {
+      vec2 q = abs(p) - b + r;
+      return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    }
+    // a point on the display (0..1, from its top-left) -> the frame's texture coordinates
+    vec2 frameUv(vec2 n) {
+      vec2 f = uTurn > 0.5 ? vec2(n.y, 1.0 - n.x) : n;
+      vec2 edge = 0.5 / uFrameSize; // not into the padding past the picture
+      return clamp(f * uSrc, edge, uSrc - edge);
+    }
+    void main() {
+      vec2 mm = vec2(vUv.x * uSize.x, (1.0 - vUv.y) * uSize.y);
+      vec2 q = mm - uDisp.xy;
+      vec3 c = vec3(0.0);
+      if (uHasPic > 0.5) {
+        // the average of the frame under this pixel, from a grid of filtered taps across it
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < 8; i++) {
+          if (float(i) >= uTaps) break;
+          for (int j = 0; j < 8; j++) {
+            if (float(j) >= uTaps) break;
+            vec2 o = (vec2(float(i), float(j)) + 0.5) / uTaps - 0.5; // within the pixel
+            sum += texture2D(uFrame, frameUv((q + o / uPxPerMm) / uDisp.zw)).rgb;
+          }
+        }
+        c = toLinear(sum / (uTaps * uTaps));
+        if (uDim > 0.5) c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 0.85) * 0.16;
+        float d = roundBox(q - uDisp.zw * 0.5, uDisp.zw * 0.5, uRadius);
+        c *= clamp(0.5 - d * uPxPerMm, 0.0, 1.0); // the rounded corners, edge smoothed over a pixel
+      }
+      vec4 text = texture2D(uText, vUv);
+      c = mix(c, text.rgb, text.a);
+      gl_FragColor = vec4(c, 1.0); // linear: the sRGB target encodes it back to the bytes as sent
+    }`,
+  depthTest: false,
+  depthWrite: false,
+});
+const passScene = new THREE.Scene();
+const passCamera = new THREE.Camera();
+{
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), displayPass);
+  quad.frustumCulled = false;
+  passScene.add(quad);
+}
+
+const screenMat = new THREE.MeshBasicMaterial({ map: screenRT.texture, side: THREE.DoubleSide });
 // The cover glass over the display: it never hides the picture, it only adds what glass reflects
 // (stronger at a slant, as glass does), so the picture sits under glass instead of on top.
 const coverGlass = new THREE.MeshPhysicalMaterial({
@@ -330,6 +437,39 @@ phone.visible = false; // until the host says the phone is out
 // and the lit part inside it. bezel/notch are painted only on the fallback model.
 let surface = null; // { mesh, x0, y0, w, h, disp: {x, y, w, h, r}, painted: bool }
 let hullParts = { body: [], buttons: [], camera: [] }; // model-space points for the window cut
+let modelHullPts = null; // the loaded model's own outline points, when its profile asks for them
+
+// Points whose projections always enclose the model's silhouette: the model is cut into thin
+// slabs along its depth, and each slab's outline (in x, y) is put at both of the slab's depths.
+function modelHull(root, slabs = 8) {
+  root.updateMatrixWorld(true);
+  const pts = [];
+  const v = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!o.isMesh || !o.visible || !o.geometry?.attributes?.position) return;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      pts.push([v.x, v.y, v.z]);
+    }
+  });
+  let z0 = Infinity;
+  let z1 = -Infinity;
+  for (const q of pts) {
+    z0 = Math.min(z0, q[2]);
+    z1 = Math.max(z1, q[2]);
+  }
+  const step = (z1 - z0) / slabs || 1;
+  const bins = Array.from({ length: slabs }, () => []);
+  for (const q of pts) bins[Math.min(slabs - 1, Math.floor((q[2] - z0) / step))].push(q);
+  const out = [];
+  bins.forEach((bin, i) => {
+    if (!bin.length) return;
+    const lo = z0 + i * step;
+    for (const [x, y] of hull(bin)) out.push([x, y, lo], [x, y, lo + step]);
+  });
+  return out;
+}
 let modelReady = false;
 
 // --- the downloaded model ------------------------------------------------------------------------
@@ -417,6 +557,7 @@ async function loadModel() {
   const w = sb.max.x - sb.min.x;
   const h = sb.max.y - sb.min.y;
   surface = { mesh: screenMesh, x0: sb.min.x, y0: sb.min.y, w, h, disp: { x: 0, y: 0, w, h, r: 0 }, painted: false };
+  modelHullPts = DEVICES[device].autoHull ? modelHull(model) : null;
   const lit = DEVICES[device].display;
   if (lit && lit.w <= w && lit.h <= h) surface.disp = { x: (w - lit.w) / 2, y: (h - lit.h) / 2, w: lit.w, h: lit.h, r: lit.r };
   if (DEVICES[device].frontGlass) {
@@ -583,9 +724,18 @@ function outlinePoints(w, h, r, perCorner = 10) {
 function buildHull(g) {
   const D = MM.D;
   hullParts = { body: [], buttons: [], camera: [] };
-  for (const [x, y] of outlinePoints(MM.W + 0.6, MM.H + 0.6, MM.R + 0.3, 12)) hullParts.body.push([x, y, D / 2], [x, y, -D / 2]);
+  if (modelHullPts) hullParts.body = modelHullPts;
+  else for (const [x, y] of outlinePoints(MM.W + 0.6, MM.H + 0.6, MM.R + 0.3, 12)) hullParts.body.push([x, y, D / 2], [x, y, -D / 2]);
   for (const [side, top, bottom] of Object.values(g.buttons)) {
-    if (side === "top") continue;
+    if (side === "top") {
+      // a key on the top edge: its target reaches up past the edge
+      const x0 = -MM.W / 2 + top * MM.W;
+      const x1 = -MM.W / 2 + bottom * MM.W;
+      const pts = [];
+      for (const x of [x0 - 1.5, x1 + 1.5]) for (const y of [MM.H / 2 - 1, MM.H / 2 + KEY_REACH]) for (const z of [-MM.D / 2 - 1, MM.D / 2 + 1]) pts.push([x, y, z]);
+      hullParts.buttons.push(pts);
+      continue;
+    }
     const dir = side === "left" ? -1 : 1;
     const y0 = MM.H / 2 - top * MM.H;
     const y1 = MM.H / 2 - bottom * MM.H;
@@ -593,6 +743,7 @@ function buildHull(g) {
     for (const x of [dir * MM.W / 2, dir * (MM.W / 2 + KEY_REACH)]) for (const y of [y0 + 1.5, y1 - 1.5]) for (const z of [-MM.D / 2 - 1, MM.D / 2 + 1]) pts.push([x, y, z]);
     hullParts.buttons.push(pts);
   }
+  if (modelHullPts) return; // the camera is in the model's own outline
   const cx = MM.W / 2 - 22.1;
   const cy = MM.H / 2 - 22.85;
   for (const [x, y] of outlinePoints(37, 38.5, 9.5, 6)) hullParts.camera.push([x + cx, y + cy, -D / 2 - 1.3]);
@@ -604,9 +755,7 @@ function buildHull(g) {
   }
 }
 
-// --- the display canvas ------------------------------------------------------------------------------
-const picture = document.createElement("canvas"); // the iPhone screen at display resolution
-const pctx = picture.getContext("2d");
+// --- the display ----------------------------------------------------------------------------------
 let hasPicture = false;
 let live = false;
 let pxPerMm = 1;
@@ -614,64 +763,84 @@ let landscape = false;
 
 function sizeScreen() {
   if (!geo || !surface) return;
-  pxPerMm = (geo.long / MM.H) * Math.min(Math.max(2, devicePixelRatio * 1.5), 3);
-  screenCanvas.width = Math.round(surface.w * pxPerMm);
-  screenCanvas.height = Math.round(surface.h * pxPerMm);
-  const w = Math.round(surface.disp.w * pxPerMm);
-  const h = Math.round(surface.disp.h * pxPerMm);
-  if (picture.width !== w || picture.height !== h) {
-    const old = hasPicture ? copyCanvas(picture) : null;
-    picture.width = w;
-    picture.height = h;
-    if (old) pctx.drawImage(old, 0, 0, w, h);
-  }
+  pxPerMm = (geo.long / MM.H) * Math.min(devicePixelRatio, 2);
+  const W = Math.round(surface.w * pxPerMm);
+  const H = Math.round(surface.h * pxPerMm);
+  screenCanvas.width = W;
+  screenCanvas.height = H;
   screenTex.dispose(); // new size: let three re-allocate
+  screenRT.setSize(W, H);
+  const u = displayPass.uniforms;
+  u.uSize.value.set(surface.w, surface.h);
+  const d = surface.disp;
+  u.uDisp.value.set(d.x, d.y, d.w, d.h);
+  u.uRadius.value = d.r;
+  u.uPxPerMm.value = W / surface.w;
+  setTaps();
   paintScreen();
 }
 
-function copyCanvas(c) {
-  const k = document.createElement("canvas");
-  k.width = c.width;
-  k.height = c.height;
-  k.getContext("2d").drawImage(c, 0, 0);
-  return k;
+// Enough samples per pixel side to cover the frame's area under it (1 when magnifying).
+function setTaps() {
+  const u = displayPass.uniforms;
+  if (!surface || !frameSize[0]) return;
+  const sw = u.uSrc.value.x * frameSize[0];
+  const sh = u.uSrc.value.y * frameSize[1];
+  const [along, across] = u.uTurn.value > 0.5 ? [sh, sw] : [sw, sh];
+  const k = u.uPxPerMm.value;
+  const scale = Math.max(along / (surface.disp.w * k), across / (surface.disp.h * k));
+  u.uTaps.value = Math.min(8, Math.max(1, Math.ceil(scale)));
 }
 
-function roundRectPath(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  if (!r) {
-    ctx.rect(x, y, w, h);
-    return;
+// The frame into the texture right away (it is closed after this call).
+function uploadFrame(frame) {
+  const w = frame.displayWidth;
+  const h = frame.displayHeight;
+  if (w !== frameSize[0] || h !== frameSize[1]) {
+    frameTex.dispose(); // a new size: a new texture
+    frameSize = [w, h];
+    displayPass.uniforms.uFrameSize.value.set(w, h);
   }
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+  if (!frameViaCanvas) {
+    try {
+      // three reads an image's size from width/height, which a VideoFrame names otherwise
+      Object.defineProperty(frame, "width", { value: w, configurable: true });
+      Object.defineProperty(frame, "height", { value: h, configurable: true });
+      frameTex.image = frame;
+      frameTex.needsUpdate = true;
+      renderer.initTexture(frameTex);
+      frameTex.image = { width: w, height: h }; // never touch the closed frame again
+      return;
+    } catch (err) {
+      console.warn("frame upload failed, going through a canvas", err);
+      frameViaCanvas = true;
+      frameTex.dispose();
+    }
+  }
+  if (picture.width !== w || picture.height !== h) {
+    picture.width = w;
+    picture.height = h;
+  }
+  pctx.drawImage(frame, 0, 0); // 1:1, no resampling
+  frameTex.image = picture;
+  frameTex.needsUpdate = true;
+  renderer.initTexture(frameTex);
 }
 
 function paintFrame(frame, src) {
-  const w = picture.width;
-  const h = picture.height;
-  if (!w) return;
-  pctx.imageSmoothingQuality = "high";
-  if (!src.landscape) {
-    pctx.drawImage(frame, 0, 0, src.w, src.h, 0, 0, w, h);
-  } else {
-    // The phone lies on its side (turned a quarter to the left), so the picture is drawn
-    // a quarter to the right on the upright display.
-    pctx.save();
-    pctx.translate(w, 0);
-    pctx.rotate(Math.PI / 2);
-    pctx.drawImage(frame, 0, 0, src.w, src.h, 0, 0, h, w);
-    pctx.restore();
-  }
+  if (!surface) return;
+  uploadFrame(frame);
+  const u = displayPass.uniforms;
+  u.uSrc.value.set(src.w / frame.displayWidth, src.h / frame.displayHeight);
+  u.uTurn.value = src.landscape ? 1 : 0; // on its side: the picture is turned a quarter on the upright display
+  u.uHasPic.value = 1;
+  setTaps();
   hasPicture = true;
+  screenDirty = true;
+  dirty = true;
   // also when the host still has the other way (the page started over, e.g. on a device switch)
   const hostOff = geo && !!geo.landscape !== src.landscape && performance.now() - orientAt > 2000;
   if (src.landscape !== landscape || hostOff) setLandscape(src.landscape);
-  paintScreen();
 }
 
 let spinnerAngle = 0;
@@ -679,27 +848,14 @@ function paintScreen() {
   const W = screenCanvas.width;
   const H = screenCanvas.height;
   if (!W || !surface) return;
-  const k = pxPerMm;
+  const k = W / surface.w;
   const ctx = sctx;
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, W, H);
+  ctx.clearRect(0, 0, W, H); // the text layer: the picture is drawn under it on the GPU
   const d = surface.disp;
-  const dx = d.x * k;
-  const dy = d.y * k;
-  const dw = d.w * k;
-  const dh = d.h * k;
-  if (hasPicture) {
-    ctx.save();
-    roundRectPath(ctx, dx, dy, dw, dh, d.r * k);
-    ctx.clip();
-    ctx.filter = live ? "none" : "brightness(0.42) saturate(0.85)";
-    ctx.drawImage(picture, dx, dy, dw, dh);
-    ctx.filter = "none";
-    ctx.restore();
-  }
   if (surface.painted && !landscape) paintNotch(ctx, k);
-  paintMessage(ctx, dx, dy, dw, dh);
+  paintMessage(ctx, d.x * k, d.y * k, d.w * k, d.h * k);
   screenTex.needsUpdate = true;
+  screenDirty = true;
   dirty = true;
 }
 
@@ -862,9 +1018,36 @@ function silhouette() {
     tmp.set(x, y, z).applyMatrix4(phone.matrixWorld).project(camera);
     return [((tmp.x + 1) / 2) * w, ((1 - tmp.y) / 2) * h];
   };
-  return [hullParts.body, ...hullParts.buttons, hullParts.camera].map((pts) =>
-    hull(pts.map(project)).flatMap((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]),
-  );
+  const grow = SHELL ? CUT_MARGIN : 0; // the Chrome window is opaque: its cut stays on the edge
+  return [hullParts.body, ...hullParts.buttons, hullParts.camera]
+    .filter((pts) => pts.length >= 3)
+    .map((pts) => expand(hull(pts.map(project)), grow).flatMap((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]));
+}
+
+const CUT_MARGIN = 2; // CSS px
+// A convex polygon moved out by m along its edges' normals (mitred corners, capped).
+function expand(poly, m) {
+  const n = poly.length;
+  if (!m || n < 3) return poly;
+  let area = 0;
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly[i];
+    const [bx, by] = poly[(i + 1) % n];
+    area += ax * by - bx * ay;
+  }
+  const s = area > 0 ? 1 : -1;
+  const normal = (a, b) => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const l = Math.hypot(dx, dy) || 1;
+    return [(s * dy) / l, (-s * dx) / l];
+  };
+  return poly.map((p, i) => {
+    const n1 = normal(poly[(i - 1 + n) % n], p);
+    const n2 = normal(p, poly[(i + 1) % n]);
+    const k = m / Math.max(0.35, 1 + n1[0] * n2[0] + n1[1] * n2[1]);
+    return [p[0] + (n1[0] + n2[0]) * k, p[1] + (n1[1] + n2[1]) * k];
+  });
 }
 
 let shapeBusy = false;
@@ -884,6 +1067,7 @@ async function flushShape() {
 }
 
 // --- frame loop: render only when something changed ----------------------------------------------------
+const stats = { frames: 0, paintMs: 0, renders: 0, renderMs: 0 };
 let lastTick = performance.now();
 let lastSpin = 0;
 function loop(now) {
@@ -921,10 +1105,25 @@ function loop(now) {
     spinnerAngle += Math.PI / 6;
     paintScreen();
   }
+  const dim = live ? 0 : 1; // a paused picture is dimmed under its status text
+  if (displayPass.uniforms.uDim.value !== dim) {
+    displayPass.uniforms.uDim.value = dim;
+    screenDirty = true;
+    dirty = true;
+  }
   if (!dirty || !geo || !modelReady) return;
   dirty = false;
+  const r0 = performance.now();
+  if (screenDirty) {
+    screenDirty = false;
+    renderer.setRenderTarget(screenRT);
+    renderer.render(passScene, passCamera);
+    renderer.setRenderTarget(null);
+  }
   if (renderPass && AO.on) composer.render();
   else renderer.render(scene, camera);
+  stats.renders++;
+  stats.renderMs += performance.now() - r0;
   if (poseChanged) {
     poseChanged = false;
     sendShape();
@@ -956,7 +1155,10 @@ const stream = new MirrorStream({
       showNote();
     }
     detectDevice(frame);
+    const t0 = performance.now();
     paintFrame(frame, src);
+    stats.frames++;
+    stats.paintMs += performance.now() - t0;
   },
   onState: (state) => {
     if (state === "live") live = true;
@@ -1470,6 +1672,9 @@ window.__pane = {
   },
   LIGHT,
   relight: () => rebuildLight(),
+  stats,
+  stream,
+  cut: () => silhouette(),
   coverGlass,
   AO,
   tuneAO,

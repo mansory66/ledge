@@ -2,6 +2,7 @@
 // Ported from mirror.js so the widget can paint frames onto the 3D phone instead of a 2D canvas.
 
 const MIRROR = "/mirror";
+const MAX_LAG_MS = 120; // the most a frame may wait to smooth out a burst
 
 export class MirrorStream {
   /**
@@ -20,12 +21,16 @@ export class MirrorStream {
     this.lastCollapseCheck = 0;
     this.det = document.createElement("canvas");
     this.detCtx = this.det.getContext("2d", { willReadFrequently: true });
-    this.pending = null;
+    this.queue = []; // decoded frames waiting for their turn on screen
+    this.arrivals = []; // when the last second's frames came out of the decoder
+    this.lastShown = 0;
     this.raf = 0;
+    this.vsync = 16.7; // ms between screen refreshes, measured on each start
     this.frames = 0;
   }
 
   start() {
+    this.measureVsync();
     this.stop();
     const generation = ++this.generation;
     this.frames = 0;
@@ -40,12 +45,21 @@ export class MirrorStream {
       this.abort();
       this.abort = null;
     }
-    if (this.pending) {
+    this.drop(0);
+  }
+
+  // Close waiting frames until at most `keep` are left (the oldest go first).
+  drop(keep) {
+    while (this.queue.length > keep) {
       try {
-        this.pending.close();
+        this.queue.shift().frame.close();
       } catch (_) {}
-      this.pending = null;
     }
+  }
+
+  // Close frames that waited too long, keeping the newest.
+  dropLate(now) {
+    while (this.queue.length > 1 && now - this.queue[0].at > MAX_LAG_MS) this.drop(this.queue.length - 1);
   }
 
   // The part of a frame that is the iPhone's screen.
@@ -108,27 +122,72 @@ export class MirrorStream {
     } catch (_) {}
   }
 
+  // Over Wi-Fi an iPad's frames come in bursts (3-8 at once, then ~60 ms of nothing). Showing only
+  // the newest of each burst looks like ~15 fps; so frames wait in a short queue and go on screen
+  // one per frame interval of the source, measured from the last second. A steady source (the
+  // queue stays empty) is shown at once; the queue never holds more than ~120 ms.
   show(frame) {
-    if (this.pending) {
-      try {
-        this.pending.close();
-      } catch (_) {}
+    const now = performance.now();
+    this.arrivals.push(now);
+    while (this.arrivals.length > 2 && now - this.arrivals[0] > 1000) this.arrivals.shift();
+    this.queue.push({ frame, at: now });
+    this.dropLate(now);
+    this.kick();
+  }
+
+  // ms between the source's frames while it is moving (pauses of a still screen left out); the
+  // screen's refresh while there are too few to tell
+  interval() {
+    const a = this.arrivals;
+    let sum = 0;
+    let n = 0;
+    for (let i = 1; i < a.length; i++) {
+      const g = a[i] - a[i - 1];
+      if (g < 100) {
+        sum += g;
+        n++;
+      }
     }
-    this.pending = frame;
-    if (!this.raf) {
-      this.raf = requestAnimationFrame(() => {
-        this.raf = 0;
-        const f = this.pending;
-        this.pending = null;
-        if (!f) return;
-        this.detectCollapse(f);
-        try {
-          this.onFrame(f, this.source(f));
-        } finally {
-          f.close();
-        }
-      });
+    if (n < 8) return this.vsync;
+    return Math.min(66, Math.max(this.vsync, sum / n));
+  }
+
+  kick() {
+    if (!this.raf) this.raf = requestAnimationFrame((t) => this.present(t));
+  }
+
+  // The screen's refresh interval: the median of 20 back-to-back animation frames.
+  measureVsync() {
+    const gaps = [];
+    let prev = 0;
+    const step = (t) => {
+      if (prev) gaps.push(t - prev);
+      prev = t;
+      if (gaps.length < 20) requestAnimationFrame(step);
+      else this.vsync = gaps.sort((a, b) => a - b)[10];
+    };
+    requestAnimationFrame(step);
+  }
+
+  present(t) {
+    this.raf = 0;
+    if (!this.queue.length) return;
+    // its turn: one interval after the last one shown (a little sooner when frames pile up)
+    const due = this.lastShown + this.interval() * (this.queue.length > 2 ? 0.8 : 1) - this.vsync / 2;
+    if (t < due) {
+      this.kick();
+      return;
     }
+    this.dropLate(performance.now());
+    this.lastShown = t;
+    const f = this.queue.shift().frame;
+    this.detectCollapse(f);
+    try {
+      this.onFrame(f, this.source(f));
+    } finally {
+      f.close();
+    }
+    if (this.queue.length) this.kick();
   }
 
   async codec(generation) {
