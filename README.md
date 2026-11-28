@@ -1,18 +1,24 @@
 <h1 align="center">Ledge</h1>
 
 <p align="center">
-  <b>Your iPhone, living on the edge of your Windows desktop.</b><br>
+  <b>Your iPhone or iPad, living on the edge of your Windows desktop.</b><br>
   Click it with the mouse, type on it with the keyboard, spin it in 3D, tuck it away.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-555555" alt="Windows">
-  <img src="https://img.shields.io/badge/iOS-27%2B-555555" alt="iOS 27+">
+  <img src="https://img.shields.io/badge/iOS%20%2F%20iPadOS-27%2B-555555" alt="iOS / iPadOS 27+">
+  <a href="https://github.com/mansory66/ledge/releases/latest"><img src="https://img.shields.io/github/v/release/mansory66/ledge?color=2457e6&label=download" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/license-GPL--3.0-555555" alt="GPL-3.0">
 </p>
 
 <p align="center">
   <img src="docs/ledge.gif" width="320" alt="Ledge: the iPhone widget on a Windows desktop">
+</p>
+
+<p align="center">
+  <a href="https://github.com/mansory66/ledge/releases/latest/download/Ledge-Setup.exe"><b>Download Ledge for Windows</b></a>
+  &nbsp;·&nbsp; one installer, a short setup on first start, then it works over Wi‑Fi
 </p>
 
 > **Ledge is a fork of [Pane](https://github.com/teyboxv1/pane-iphone-mirror-windows) by
