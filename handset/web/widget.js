@@ -40,7 +40,33 @@ const DEVICES = {
     mm: { W: 178.5, H: 247.6, D: 5.9, R: 18.0, BAND: 1.0, BEZEL: 8.9, BEVEL: 0.6 },
   },
 };
-let device = "iphone"; // set from the host's geometry before the model loads
+// Other looks for an iPhone stream (any iPhone's picture has the same 19.5:9 shape).
+// "Apple iPhone 17 6.3''" by zhe_kan is CC BY-NC-SA: like the iPad, git-ignored and credited.
+DEVICES.iphone17 = {
+  url: "/vendor/models/iphone17/apple_iphone_17.glb",
+  label: "iPhone 17",
+  screenMaterial: "Screen",
+  bodyMaterial: "Frame_Green",
+  real: { W: 71.5, H: 149.6, D: 7.95 },
+  autoHull: true,
+  hide: ["Glass_screen"], // a thick slab of grey glass over the screen: it turned the picture milky at a slant
+  // White: a pale silver aluminium band, frosted white glass, a silver logo. The back faces away
+  // from the key light, so the white glass gets an even glow of its own (and skips the AgX curve,
+  // which would grey it) to read as white from any side.
+  recolor: {
+    Frame_Green: { color: 0xdfe1e4, metalness: 0.6, roughness: 0.36, emissive: 0x3a3b3e },
+    "Frame_Green.001": { color: 0xdfe1e4, metalness: 0.6, roughness: 0.36, emissive: 0x3a3b3e },
+    "Frame_Green.002": { color: 0xdfe0e2, metalness: 0.75, roughness: 0.28 },
+    Glass_back: { color: 0xffffff, metalness: 0, roughness: 0.45, emissive: 0xb0b0ac, env: 1.4, plain: true },
+    Logo: { color: 0xe0e0de, metalness: 0.5, roughness: 0.2, emissive: 0x707070, env: 1.4, plain: true },
+  },
+  mm: { W: 71.5, H: 149.6, D: 7.95, R: 11.7, BAND: 1.0, BEZEL: 2.1, BEVEL: 0.7 },
+};
+DEVICES.iphone.label = "iPhone 13 Pro";
+
+let device = "iphone"; // the kind: "iphone" | "ipad" (touch, layout); set from the host's geometry
+let look = "iphone"; // which model draws it (DEVICES key)
+let PROFILE = DEVICES.iphone;
 let MM = DEVICES.iphone.mm;
 const IDLE_MS = 90_000; // untouched this long -> tuck into the screen edge
 const TURN_DEG_PER_PX = 0.45;
@@ -476,7 +502,7 @@ let modelReady = false;
 
 // --- the downloaded model ------------------------------------------------------------------------
 async function loadModel() {
-  const gltf = await new GLTFLoader().loadAsync(DEVICES[device].url);
+  const gltf = await new GLTFLoader().loadAsync(PROFILE.url);
   gltf.scene.updateMatrixWorld(true);
   const sizeOf = (o) => new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
   let copy;
@@ -495,7 +521,18 @@ async function loadModel() {
   const model = new THREE.Group();
   model.attach(copy);
   model.updateMatrixWorld(true);
-  const bodyNode = findNode(copy, device === "ipad" ? /iPad[ _]Pro[ _]2020_Body/i : /phone.?body/i) || copy;
+  let bodyNode = findNode(copy, device === "ipad" ? /iPad[ _]Pro[ _]2020_Body/i : /phone.?body/i) || copy;
+  if (PROFILE.bodyMaterial) {
+    // the body: the biggest mesh in the band's material
+    let most = 0;
+    copy.traverse((o) => {
+      const n = o.isMesh && o.material && o.material.name === PROFILE.bodyMaterial ? o.geometry.attributes.position.count : 0;
+      if (n > most) {
+        most = n;
+        bodyNode = o;
+      }
+    });
+  }
   // stand it up: the thinnest axis becomes z (towards the viewer), the long side y
   {
     const s = sizeOf(bodyNode);
@@ -515,7 +552,10 @@ async function loadModel() {
   let screenMesh = null;
   copy.traverse((o) => {
     const name = o.isMesh && o.material && o.material.name;
-    if (name && !screenMesh && (name === "Material.011" || name === "Wallpaper" || name === "screen" || /^screen/i.test(o.parent?.name || ""))) screenMesh = o;
+    const isScreen = PROFILE.screenMaterial
+      ? name === PROFILE.screenMaterial
+      : name === "Material.011" || name === "Wallpaper" || name === "screen" || /^screen/i.test(o.parent?.name || "");
+    if (name && !screenMesh && isScreen) screenMesh = o;
   });
   if (!screenMesh) throw new Error("no screen in the model");
   // models face any way: turn this one so its screen looks at the viewer (+z)
@@ -523,7 +563,7 @@ async function loadModel() {
   if (Math.abs(sc.x) > Math.abs(sc.z)) model.rotation.y = sc.x > 0 ? -Math.PI / 2 : Math.PI / 2;
   else if (sc.z < 0) model.rotation.y = Math.PI;
   model.updateMatrixWorld(true);
-  const real = DEVICES[device].real;
+  const real = PROFILE.real;
   if (real && model.rotation.y % Math.PI === 0) {
     const b0 = new THREE.Box3().setFromObject(bodyNode).getSize(new THREE.Vector3());
     model.scale.x *= real.W / b0.x;
@@ -535,6 +575,8 @@ async function loadModel() {
     const name = o.material && o.material.name;
     if (o === screenMesh) o.material = screenMat;
     else if (device === "ipad" && name === "Body") o.material = ipadBody(o.material);
+    else if (PROFILE.hide && PROFILE.hide.includes(name)) o.visible = false;
+    else if (PROFILE.recolor && PROFILE.recolor[name]) o.material = recolored(o.material, PROFILE.recolor[name]);
     else if (MODEL_FIX[name] && /^Body_Body/.test(o.name)) {
       o.material = o.material.clone(); // the camera plateau shares it and stays as it is
       Object.assign(o.material, MODEL_FIX[name]);
@@ -559,10 +601,10 @@ async function loadModel() {
   const w = sb.max.x - sb.min.x;
   const h = sb.max.y - sb.min.y;
   surface = { mesh: screenMesh, x0: sb.min.x, y0: sb.min.y, w, h, disp: { x: 0, y: 0, w, h, r: 0 }, painted: false };
-  modelHullPts = DEVICES[device].autoHull ? modelHull(model) : null;
-  const lit = DEVICES[device].display;
+  modelHullPts = PROFILE.autoHull ? modelHull(model) : null;
+  const lit = PROFILE.display;
   if (lit && lit.w <= w && lit.h <= h) surface.disp = { x: (w - lit.w) / 2, y: (h - lit.h) / 2, w: lit.w, h: lit.h, r: lit.r };
-  if (DEVICES[device].frontGlass) {
+  if (PROFILE.frontGlass) {
     let front = screenMesh;
     copy.traverse((o) => {
       if (front === screenMesh && o.isMesh && /bezel/i.test(`${o.name} ${o.parent?.name} ${o.material?.name}`)) front = o;
@@ -590,6 +632,24 @@ function cornerRadius(mesh, box) {
     best = Math.min(best, Math.hypot(box.max.x - v.x, box.max.y - v.y));
   }
   return Math.max(0.5, best / (Math.SQRT2 - 1));
+}
+
+// A model's material in another finish: one shared clone per material name.
+const recolorCache = {};
+function recolored(src, finish) {
+  if (!recolorCache[src.name]) {
+    const m = src.clone();
+    m.map = null; // the finish replaces the file's colour texture, if any
+    m.color = new THREE.Color(finish.color);
+    m.metalness = finish.metalness;
+    m.roughness = finish.roughness;
+    if (finish.emissive !== undefined && m.emissive) m.emissive = new THREE.Color(finish.emissive);
+    if (finish.env !== undefined) m.envMapIntensity = finish.env;
+    if (finish.plain) m.userData.plain = true; // no AgX: it would grey a white
+    m.needsUpdate = true;
+    recolorCache[src.name] = m;
+  }
+  return recolorCache[src.name];
 }
 
 let ipadBodyMat = null;
@@ -1543,11 +1603,14 @@ function openMenu() {
   menu.hidden = false;
   menu.querySelector("[data-act=front]").hidden = isFront();
   menu.querySelector("[data-act=sound]").textContent = sound.muted ? "Unmute sound" : "Mute sound";
+  const lookItem = menu.querySelector("[data-act=look]");
+  lookItem.hidden = device !== "iphone";
+  lookItem.textContent = `Show as ${look === "iphone17" ? DEVICES.iphone.label : DEVICES.iphone17.label}`;
   const sw = st && st.switch;
   const item = menu.querySelector("[data-act=switch]");
   item.hidden = !sw;
   if (sw) item.textContent = `Switch to ${sw.name || (sw.kind === "ipad" ? "iPad" : sw.kind === "iphone" ? "iPhone" : "the other device")}`;
-  for (const p of menu.querySelectorAll(".credits")) p.hidden = p.dataset.for !== device;
+  for (const p of menu.querySelectorAll(".credits")) p.hidden = p.dataset.for !== look;
   menu.querySelector("button:not([hidden])").focus({ preventScroll: true });
 }
 function closeMenu() {
@@ -1559,6 +1622,7 @@ menu.addEventListener("click", (e) => {
   closeMenu();
   if (act === "front") home();
   else if (act === "tuck") tuck("menu");
+  else if (act === "look") post("/api/widget/look", { look: look === "iphone17" ? "iphone" : "iphone17" });
   else if (act === "sound") {
     sound.setMuted(!sound.muted);
     try {
@@ -1606,8 +1670,10 @@ let modelLoading = false;
 async function ensureModel(g) {
   if (modelReady || modelLoading) return;
   modelLoading = true;
-  device = DEVICES[g.device] ? g.device : "iphone";
-  MM = DEVICES[device].mm;
+  device = g.device === "ipad" ? "ipad" : "iphone";
+  look = device === "iphone" && DEVICES[g.look] ? g.look : device;
+  PROFILE = DEVICES[look];
+  MM = PROFILE.mm;
   let model;
   try {
     model = await loadModel();
@@ -1618,7 +1684,7 @@ async function ensureModel(g) {
   phone.add(model);
   phone.add(buttonTargets(g));
   model.traverse((o) => {
-    if (o.isMesh && o.material !== screenMat) photoTone(o.material);
+    if (o.isMesh && o.material !== screenMat && !o.material.userData.plain) photoTone(o.material);
   });
   buildHull(g);
   modelReady = true;
@@ -1630,8 +1696,9 @@ async function ensureModel(g) {
 function applyGeometry(g) {
   const key = JSON.stringify(g);
   if (geo && key === JSON.stringify(geo)) return;
-  if ((modelReady || modelLoading) && (g.device || "iphone") !== device) {
-    location.reload(); // another device: start over with its model
+  const wantLook = g.device === "ipad" ? "ipad" : DEVICES[g.look] ? g.look : "iphone";
+  if ((modelReady || modelLoading) && ((g.device || "iphone") !== device || wantLook !== look)) {
+    location.reload(); // another device or look: start over with its model
     return;
   }
   geo = g;

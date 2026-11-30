@@ -84,6 +84,13 @@ DEVICES = {
         },
     },
 }
+# Other looks for an iPhone (the same kind, drawn by another model): what changes from "iphone".
+LOOKS = {
+    "iphone17": {"w": 71.5, "h": 149.6, "d": 7.95, "corner": 0.164, "camera": 2.9},
+}
+# iPhone 17 family product types: a real iPhone 17 is drawn as one by default
+IPHONE17_TYPES = ("iPhone18,",)
+
 DEVICE = DEVICES["iphone"]
 CORNER = DEVICE["corner"]
 BUTTONS = DEVICE["buttons"]
@@ -444,10 +451,12 @@ class PhoneWindow:
         log.info("drag end: cursor %s,%s page %s window %s", cur.x, cur.y, self.pos, _rect(user32.GetWindowRect, self.hwnd))
 
 
-def geometry(landscape: bool, scale: float, work: tuple[int, int, int, int], device: str = "iphone") -> dict:
+def geometry(landscape: bool, scale: float, work: tuple[int, int, int, int], device: str = "iphone", look: str | None = None) -> dict:
     """Phone size in CSS px (the page's units). The page is a square big enough for the phone
     turned any way; the phone itself (box) sits in its middle. The page draws, the region cuts."""
     dev = DEVICES.get(device, DEVICES["iphone"])
+    if device == "iphone" and look in LOOKS:
+        dev = {**dev, **LOOKS[look]}
     work_h = (work[3] - work[1]) / scale
     long = round(min(dev["max_long"], dev["height_share"] * work_h))
     short = round(long * dev["w"] / dev["h"])
@@ -467,6 +476,7 @@ def geometry(landscape: bool, scale: float, work: tuple[int, int, int, int], dev
         "depth": round(depth, 2),
         "perspective": persp,
         "device": device if device in DEVICES else "iphone",
+        "look": look if device == "iphone" and look in LOOKS else None,
         "corner": dev["corner"],
         "buttons": dev["buttons"],
         "page": (side, side),
@@ -859,6 +869,7 @@ class Widget:
         self.switch_i = 0
         self.targets: list[dict] = []  # what the menu can switch to
         self.targets_at = 0.0
+        self.look_pref: str | None = self._load_value("look")  # "iphone" | "iphone17" | None (by model)
         self.setup_done = bool(self._load_value("setup_done"))  # the first-run window was finished once
         self.setup_proc: subprocess.Popen | None = None
         self._info_cache: dict[str, tuple[float, dict]] = {}
@@ -898,6 +909,14 @@ class Widget:
             self.setup_done = True
             self._save_center()
             self.cmds.put(("out", {}))
+            return {"ok": True}
+        if action == "look":
+            look = str(payload.get("look") or "")
+            if look in ("iphone", *LOOKS):
+                self.look_pref = look
+                self._save_center()
+                self.cmds.put(("metrics", None))  # relayout from the controller thread
+                self.cmds.put(("relook", None))
             return {"ok": True}
         if action in {"out", "tuck", "peek", "unpeek", "drag", "quit", "restart", "orientation", "device", "switch"}:
             self.cmds.put((action, payload))
@@ -1002,6 +1021,8 @@ class Widget:
                 self.device = device
                 self._save_center()
                 self.relayout(force=True)
+        elif cmd == "relook":
+            self.relayout(force=True)
         elif cmd == "orientation":
             landscape = bool(arg.get("landscape"))
             if landscape != self.landscape:
@@ -1062,6 +1083,16 @@ class Widget:
             stop_screen()
         finally:
             self.stopping = False
+
+    def current_look(self) -> str | None:
+        """How an iPhone is drawn: the menu's choice, else by its model (an iPhone 17 as one)."""
+        if self.device != "iphone":
+            return None
+        if self.look_pref:
+            return self.look_pref if self.look_pref in LOOKS else None
+        udid = screen_status().get("udid") or self.last_udid
+        kind = (self.setup.seen.get(udid) or {}).get("type") or ""
+        return "iphone17" if str(kind).startswith(IPHONE17_TYPES) else None
 
     # the first-run setup window
     def open_setup(self) -> None:
@@ -1216,7 +1247,7 @@ class Widget:
             return True
         cx, cy = self.center or self._default_center()
         self.monitor = Monitor(cx, cy)
-        geo = geometry(self.landscape, self.monitor.scale, self.monitor.work, self.device)
+        geo = geometry(self.landscape, self.monitor.scale, self.monitor.work, self.device, self.current_look())
         w, h = (round(v * self.monitor.scale) for v in geo["page"])
         if not self.win.launch(cx - w // 2, cy - h // 2, w, h, self.monitor.scale):
             return False
@@ -1235,7 +1266,7 @@ class Widget:
             return
         anchor = self.center or self._default_center()
         self.monitor = Monitor(*anchor)
-        geo = geometry(self.landscape, self.win.dpr, self.monitor.work, self.device)
+        geo = geometry(self.landscape, self.win.dpr, self.monitor.work, self.device, self.current_look())
         if not force and self.geo == geo and self.win.size == self._page_px(geo):
             return
         self.geo = geo
@@ -1266,7 +1297,7 @@ class Widget:
 
     def _default_center(self) -> tuple[int, int]:
         mon = Monitor.primary()
-        geo = geometry(self.landscape, mon.scale, mon.work, self.device)
+        geo = geometry(self.landscape, mon.scale, mon.work, self.device, self.current_look())
         w = geo["box"][2] * mon.scale
         work = mon.work
         return (round(work[2] - MARGIN_DIP * mon.scale - w / 2), (work[1] + work[3]) // 2)
@@ -1404,6 +1435,7 @@ class Widget:
             "udid": getattr(self, "last_udid", None),
             "kinds": getattr(self, "kinds", {}),
             "setup_done": getattr(self, "setup_done", False),
+            "look": getattr(self, "look_pref", None),
         }
         if self.center:
             data.update(cx=self.center[0], cy=self.center[1])

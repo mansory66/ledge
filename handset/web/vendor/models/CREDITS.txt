@@ -11,5 +11,11 @@ ipadpro/apple_ipad_pro.glb  -- in use for iPads, own colour and size (11"). Not 
   https://sketchfab.com/3d-models/apple-ipad-pro-e5ffb3c80b2d4d6690249f8ee2bdafbe
   License: CC BY-NC 4.0  https://creativecommons.org/licenses/by-nc/4.0/
 
+iphone17/apple_iphone_17.glb  -- the "iPhone 17" look (white), own colours. Not in the source
+  repository; shipped in the Ledge installer under its own licence below (NOT under the GPL).
+  "Apple iPhone 17 6.3''" by zhe_kan
+  https://sketchfab.com/3d-models/apple-iphone-17-63-443691cc967742c08410fd2d830517fd
+  License: CC BY-NC-SA 4.0  https://creativecommons.org/licenses/by-nc-sa/4.0/
+
 Studio light (../env/studio_small_09_2k.hdr): "Studio Small 09", Poly Haven, CC0.
 three.js r160 and its GLTFLoader / RGBELoader / BufferGeometryUtils: MIT, (c) three.js authors.
