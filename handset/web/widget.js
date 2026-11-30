@@ -50,6 +50,11 @@ DEVICES.iphone17 = {
   real: { W: 71.5, H: 149.6, D: 7.95 },
   autoHull: true,
   hide: ["Glass_screen"], // a thick slab of grey glass over the screen: it turned the picture milky at a slant
+  // The lit panel inside the glass (the rest is the black border), with iPhone 17's corners and its
+  // Dynamic Island (126 x 37 pt, 11 pt from the top of a 402 x 874 pt screen), drawn over the picture.
+  displayFrac: { w: 0.953, aspect: 2622 / 1206, r: 0.137 },
+  island: { w: 126 / 402, h: 37 / 874, top: 11 / 874 },
+  onTop: ["Setka", "Screen.001"], // the earpiece slit and its grille lie in the screen's plane
   // White: a pale silver aluminium band, frosted white glass, a silver logo. The back faces away
   // from the key light, so the white glass gets an even glow of its own (and skips the AgX curve,
   // which would grey it) to read as white from any side.
@@ -371,6 +376,8 @@ const displayPass = new THREE.ShaderMaterial({
     uTurn: { value: 0 },
     uHasPic: { value: 0 },
     uDim: { value: 0 },
+    uIsland: { value: new THREE.Vector4(0, 0, 0, 0) }, // centre x, y and size w, h, as fractions of the display
+    uIslandOn: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -391,6 +398,8 @@ const displayPass = new THREE.ShaderMaterial({
     uniform float uTurn;
     uniform float uHasPic;
     uniform float uDim;
+    uniform vec4 uIsland;
+    uniform float uIslandOn;
     varying vec2 vUv;
 
     vec3 toLinear(vec3 c) {
@@ -425,6 +434,15 @@ const displayPass = new THREE.ShaderMaterial({
         if (uDim > 0.5) c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 0.85) * 0.16;
         float d = roundBox(q - uDisp.zw * 0.5, uDisp.zw * 0.5, uRadius);
         c *= clamp(0.5 - d * uPxPerMm, 0.0, 1.0); // the rounded corners, edge smoothed over a pixel
+      }
+      if (uIslandOn > 0.5) {
+        // the Dynamic Island: a black pill fixed to the top of the panel, its camera lens at the right
+        vec2 ic = uIsland.xy * uDisp.zw;
+        vec2 ih = uIsland.zw * uDisp.zw * 0.5;
+        float di = roundBox(q - ic, ih, ih.y);
+        c = mix(c, vec3(0.0), clamp(0.5 - di * uPxPerMm, 0.0, 1.0));
+        float dl = length(q - (ic + vec2(ih.x - ih.y, 0.0))) - ih.y * 0.52;
+        c = mix(c, vec3(0.010, 0.013, 0.030), clamp(0.5 - dl * uPxPerMm, 0.0, 1.0));
       }
       vec4 text = texture2D(uText, vUv);
       c = mix(c, text.rgb, text.a);
@@ -576,6 +594,13 @@ async function loadModel() {
     if (o === screenMesh) o.material = screenMat;
     else if (device === "ipad" && name === "Body") o.material = ipadBody(o.material);
     else if (PROFILE.hide && PROFILE.hide.includes(name)) o.visible = false;
+    if (PROFILE.onTop && PROFILE.onTop.includes(name)) {
+      o.material = o.material.clone();
+      o.material.polygonOffset = true;
+      o.material.polygonOffsetFactor = -2;
+      o.material.polygonOffsetUnits = -8;
+      o.renderOrder = 2;
+    }
     else if (PROFILE.recolor && PROFILE.recolor[name]) o.material = recolored(o.material, PROFILE.recolor[name]);
     else if (MODEL_FIX[name] && /^Body_Body/.test(o.name)) {
       o.material = o.material.clone(); // the camera plateau shares it and stays as it is
@@ -602,6 +627,12 @@ async function loadModel() {
   const h = sb.max.y - sb.min.y;
   surface = { mesh: screenMesh, x0: sb.min.x, y0: sb.min.y, w, h, disp: { x: 0, y: 0, w, h, r: 0 }, painted: false };
   modelHullPts = PROFILE.autoHull ? modelHull(model) : null;
+  const frac = PROFILE.displayFrac;
+  if (frac) {
+    const dw = w * frac.w;
+    const dh = Math.min(h * 0.985, dw * frac.aspect);
+    surface.disp = { x: (w - dw) / 2, y: (h - dh) / 2, w: dw, h: dh, r: dw * frac.r };
+  }
   const lit = PROFILE.display;
   if (lit && lit.w <= w && lit.h <= h) surface.disp = { x: (w - lit.w) / 2, y: (h - lit.h) / 2, w: lit.w, h: lit.h, r: lit.r };
   if (PROFILE.frontGlass) {
@@ -838,6 +869,9 @@ function sizeScreen() {
   u.uDisp.value.set(d.x, d.y, d.w, d.h);
   u.uRadius.value = d.r;
   u.uPxPerMm.value = W / surface.w;
+  const isl = PROFILE.island;
+  u.uIslandOn.value = isl ? 1 : 0;
+  if (isl) u.uIsland.value.set(0.5, isl.top + isl.h / 2, isl.w, isl.h);
   setTaps();
   paintScreen();
 }
