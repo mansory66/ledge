@@ -52,7 +52,8 @@ DEVICES.iphone17 = {
   hide: ["Glass_screen"], // a thick slab of grey glass over the screen: it turned the picture milky at a slant
   // The lit panel inside the glass (the rest is the black border), with iPhone 17's corners and its
   // Dynamic Island (126 x 37 pt, 11 pt from the top of a 402 x 874 pt screen), drawn over the picture.
-  displayFrac: { w: 0.953, aspect: 2622 / 1206, r: 0.137 },
+  displayFrac: { w: 0.972, aspect: 2622 / 1206, r: 0.137 }, // ~1.1 mm of black border, like the real one
+  hideOnGlass: true, // its own front camera sits off the island: the drawn island carries the lens
   island: { w: 126 / 402, h: 37 / 874, top: 11 / 874 },
   onTop: ["Setka", "Screen.001"], // the earpiece slit and its grille lie in the screen's plane
   // White: a pale silver aluminium band, frosted white glass, a silver logo. The back faces away
@@ -441,8 +442,8 @@ const displayPass = new THREE.ShaderMaterial({
         vec2 ih = uIsland.zw * uDisp.zw * 0.5;
         float di = roundBox(q - ic, ih, ih.y);
         c = mix(c, vec3(0.0), clamp(0.5 - di * uPxPerMm, 0.0, 1.0));
-        float dl = length(q - (ic + vec2(ih.x - ih.y, 0.0))) - ih.y * 0.52;
-        c = mix(c, vec3(0.010, 0.013, 0.030), clamp(0.5 - dl * uPxPerMm, 0.0, 1.0));
+        float dl = length(q - (ic + vec2(ih.x - ih.y, 0.0))) - ih.y * 0.42;
+        c = mix(c, vec3(0.007, 0.008, 0.016), clamp(0.5 - dl * uPxPerMm, 0.0, 1.0));
       }
       vec4 text = texture2D(uText, vUv);
       c = mix(c, text.rgb, text.a);
@@ -627,6 +628,19 @@ async function loadModel() {
   const h = sb.max.y - sb.min.y;
   surface = { mesh: screenMesh, x0: sb.min.x, y0: sb.min.y, w, h, disp: { x: 0, y: 0, w, h, r: 0 }, painted: false };
   modelHullPts = PROFILE.autoHull ? modelHull(model) : null;
+  if (PROFILE.hideOnGlass) {
+    // small parts lying on the front glass over the screen (a stray camera, sensors) go: the
+    // display pass draws what belongs there
+    copy.traverse((o) => {
+      if (!o.isMesh || o === screenMesh || !o.visible || (PROFILE.onTop && PROFILE.onTop.includes(o.material?.name))) return;
+      const b = new THREE.Box3().setFromObject(o);
+      const c = b.getCenter(new THREE.Vector3());
+      const sz = b.getSize(new THREE.Vector3());
+      const onFront = b.max.z >= sb.max.z - 0.4 && b.min.z >= sb.min.z - 1.5;
+      const inside = c.x > sb.min.x && c.x < sb.max.x && c.y > sb.min.y && c.y < sb.max.y - 1;
+      if (onFront && inside && Math.max(sz.x, sz.y) < 12) o.visible = false;
+    });
+  }
   const frac = PROFILE.displayFrac;
   if (frac) {
     const dw = w * frac.w;
