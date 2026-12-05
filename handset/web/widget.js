@@ -315,6 +315,8 @@ const MAT = {
   bumpGlass: new THREE.MeshPhysicalMaterial({ color: 0xf1f0ed, metalness: 0, roughness: 0.32, clearcoat: 0.25, clearcoatRoughness: 0.3 }),
   antenna: new THREE.MeshStandardMaterial({ color: 0xc4c5c8, metalness: 0.05, roughness: 0.5 }),
   clearGlass: new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transparent: true, opacity: 0.12, depthWrite: false }),
+  // the front camera: a dark dot in the black notch (the file's lens art is a bright chrome ring)
+  frontLens: new THREE.MeshPhysicalMaterial({ color: 0x06070d, metalness: 0, roughness: 0.18, clearcoat: 0.4, clearcoatRoughness: 0.1 }),
   lensTint: new THREE.MeshPhysicalMaterial({ color: 0x14163a, metalness: 0.2, roughness: 0.08, iridescence: 1, iridescenceIOR: 1.35, iridescenceThicknessRange: [250, 650] }),
 };
 // The model's own materials are double-sided and some of its faces point inwards, so the
@@ -595,13 +597,8 @@ async function loadModel() {
     if (o === screenMesh) o.material = screenMat;
     else if (device === "ipad" && name === "Body") o.material = ipadBody(o.material);
     else if (PROFILE.hide && PROFILE.hide.includes(name)) o.visible = false;
-    if (PROFILE.onTop && PROFILE.onTop.includes(name)) {
-      o.material = o.material.clone();
-      o.material.polygonOffset = true;
-      o.material.polygonOffsetFactor = -2;
-      o.material.polygonOffsetUnits = -8;
-      o.renderOrder = 2;
-    }
+    else if (look === "iphone" && /^Body_Camera.?Glass/.test(o.name)) o.visible = false; // its glossy cover lit up as a ring
+    else if (look === "iphone" && /^Body_Lens/.test(o.name)) o.material = MAT.frontLens; // the selfie camera in the notch
     else if (PROFILE.recolor && PROFILE.recolor[name]) o.material = recolored(o.material, PROFILE.recolor[name]);
     else if (MODEL_FIX[name] && /^Body_Body/.test(o.name)) {
       o.material = o.material.clone(); // the camera plateau shares it and stays as it is
@@ -609,6 +606,13 @@ async function loadModel() {
     }
     else if (RECOLOR_MODEL && RECOLOR[name]) o.material = RECOLOR[name];
     else if (name === "Screen_Glass") o.material = coverGlass; // real cover glass over the screen
+    if (PROFILE.onTop && PROFILE.onTop.includes(name)) {
+      o.material = o.material.clone();
+      o.material.polygonOffset = true;
+      o.material.polygonOffsetFactor = -2;
+      o.material.polygonOffsetUnits = -8;
+      o.renderOrder = 2;
+    }
     const key = keyOf(o);
     if (key) o.userData.key = key;
   });
