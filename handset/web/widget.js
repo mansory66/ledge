@@ -26,7 +26,10 @@ const HDRI_URL = "/vendor/env/studio_small_09_2k.hdr";
 // The devices: model file and real body in mm (also the fallback model's measurements).
 // "Apple iPad Pro" by DatSketch is CC BY-NC: it stays on this PC (git-ignored), not redistributed.
 const DEVICES = {
-  iphone: { url: MODEL_URL, mm: { W: 71.5, H: 146.7, D: 7.65, R: 11.3, BAND: 1.0, BEZEL: 2.43, BEVEL: 0.65 } },
+  // its notch is drawn over the picture too (as on the phone): from the model's own black notch,
+  // 24.2 x 6.0 mm under the top of the 69 x 142.8 mm panel, bottom corners 2.9 mm. Only the model's
+  // notch, coplanar with the picture, lost to it when the phone was seen at a slant.
+  iphone: { url: MODEL_URL, island: { w: 24.2 / 69, h: 8.9 / 142.8, top: -2.9 / 142.8, r: 2.9, lens: false }, mm: { W: 71.5, H: 146.7, D: 7.65, R: 11.3, BAND: 1.0, BEZEL: 2.43, BEVEL: 0.65 } },
   // The file is the 12.9" iPad Pro (2020). Each axis is scaled to the real 11" body (178.5 x 247.6 x
   // 5.9 mm) and the picture fills exactly the 11" panel's lit area (160.6 x 229.9 mm, the same shape
   // as the 2388 x 1668 stream), with iPadOS's own 18 pt display corners (3.5 mm).
@@ -316,7 +319,7 @@ const MAT = {
   antenna: new THREE.MeshStandardMaterial({ color: 0xc4c5c8, metalness: 0.05, roughness: 0.5 }),
   clearGlass: new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transparent: true, opacity: 0.12, depthWrite: false }),
   // the front camera: a dark dot in the black notch (the file's lens art is a bright chrome ring)
-  frontLens: new THREE.MeshPhysicalMaterial({ color: 0x06070d, metalness: 0, roughness: 0.18, clearcoat: 0.4, clearcoatRoughness: 0.1 }),
+  frontLens: new THREE.MeshPhysicalMaterial({ color: 0x050608, metalness: 0, roughness: 0.4, clearcoat: 0.15, clearcoatRoughness: 0.3 }),
   lensTint: new THREE.MeshPhysicalMaterial({ color: 0x14163a, metalness: 0.2, roughness: 0.08, iridescence: 1, iridescenceIOR: 1.35, iridescenceThicknessRange: [250, 650] }),
 };
 // The model's own materials are double-sided and some of its faces point inwards, so the
@@ -381,6 +384,7 @@ const displayPass = new THREE.ShaderMaterial({
     uDim: { value: 0 },
     uIsland: { value: new THREE.Vector4(0, 0, 0, 0) }, // centre x, y and size w, h, as fractions of the display
     uIslandOn: { value: 0 },
+    uIslandShape: { value: new THREE.Vector2(0, 1) }, // corner radius in mm (0: a pill), its own lens drawn
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -403,6 +407,7 @@ const displayPass = new THREE.ShaderMaterial({
     uniform float uDim;
     uniform vec4 uIsland;
     uniform float uIslandOn;
+    uniform vec2 uIslandShape;
     varying vec2 vUv;
 
     vec3 toLinear(vec3 c) {
@@ -442,10 +447,10 @@ const displayPass = new THREE.ShaderMaterial({
         // the Dynamic Island: a black pill fixed to the top of the panel, its camera lens at the right
         vec2 ic = uIsland.xy * uDisp.zw;
         vec2 ih = uIsland.zw * uDisp.zw * 0.5;
-        float di = roundBox(q - ic, ih, ih.y);
+        float di = roundBox(q - ic, ih, uIslandShape.x > 0.0 ? uIslandShape.x : ih.y);
         c = mix(c, vec3(0.0), clamp(0.5 - di * uPxPerMm, 0.0, 1.0));
         float dl = length(q - (ic + vec2(ih.x - ih.y, 0.0))) - ih.y * 0.42;
-        c = mix(c, vec3(0.007, 0.008, 0.016), clamp(0.5 - dl * uPxPerMm, 0.0, 1.0));
+        if (uIslandShape.y > 0.5) c = mix(c, vec3(0.007, 0.008, 0.016), clamp(0.5 - dl * uPxPerMm, 0.0, 1.0));
       }
       vec4 text = texture2D(uText, vUv);
       c = mix(c, text.rgb, text.a);
@@ -597,8 +602,9 @@ async function loadModel() {
     if (o === screenMesh) o.material = screenMat;
     else if (device === "ipad" && name === "Body") o.material = ipadBody(o.material);
     else if (PROFILE.hide && PROFILE.hide.includes(name)) o.visible = false;
-    else if (look === "iphone" && /^Body_Camera.?Glass/.test(o.name)) o.visible = false; // its glossy cover lit up as a ring
-    else if (look === "iphone" && /^Body_Lens/.test(o.name)) o.material = MAT.frontLens; // the selfie camera in the notch
+    // the selfie camera in the notch: its glossy cover and chrome lens art lit up as a ring (and
+    // with the cover gone, the hole around the lens showed light at a slant): one dark disc
+    else if (look === "iphone" && /^Body_(Camera.?Glass|Lens)/.test(o.name)) o.material = MAT.frontLens;
     else if (PROFILE.recolor && PROFILE.recolor[name]) o.material = recolored(o.material, PROFILE.recolor[name]);
     else if (MODEL_FIX[name] && /^Body_Body/.test(o.name)) {
       o.material = o.material.clone(); // the camera plateau shares it and stays as it is
@@ -606,7 +612,10 @@ async function loadModel() {
     }
     else if (RECOLOR_MODEL && RECOLOR[name]) o.material = RECOLOR[name];
     else if (name === "Screen_Glass") o.material = coverGlass; // real cover glass over the screen
-    if (PROFILE.onTop && PROFILE.onTop.includes(name)) {
+    // parts lying in the screen's plane stay over it: the screen is pulled a hair forward, and
+    // seen at a slant that pull grows and the picture covered the notch and earpiece
+    const notchPart = look === "iphone" && /^Body_(Material|Mic|Camera.?Glass|Lens)_/.test(o.name);
+    if (notchPart || (PROFILE.onTop && PROFILE.onTop.includes(name))) {
       o.material = o.material.clone();
       o.material.polygonOffset = true;
       o.material.polygonOffsetFactor = -2;
@@ -889,7 +898,10 @@ function sizeScreen() {
   u.uPxPerMm.value = W / surface.w;
   const isl = PROFILE.island;
   u.uIslandOn.value = isl ? 1 : 0;
-  if (isl) u.uIsland.value.set(0.5, isl.top + isl.h / 2, isl.w, isl.h);
+  if (isl) {
+    u.uIsland.value.set(0.5, isl.top + isl.h / 2, isl.w, isl.h);
+    u.uIslandShape.value.set(isl.r || 0, isl.lens === false ? 0 : 1);
+  }
   setTaps();
   paintScreen();
 }

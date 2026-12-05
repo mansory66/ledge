@@ -4,7 +4,7 @@
 ; by Ledge's own setup window on the first start.
 
 #define AppName "Ledge"
-#define AppVersion "0.9.3"
+#define AppVersion "0.9.4"
 #define AppExe "Ledge.exe"
 #define FirewallRule "Ledge (iPhone and iPad discovery)"
 
