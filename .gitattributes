@@ -1,0 +1,4 @@
+# Exclude vendored third-party libraries (three.js, GLTFLoader, postprocessing)
+# from GitHub language statistics so Ledge is indexed under both Python and JavaScript.
+handset/web/vendor/** linguist-vendored
+docs/** linguist-documentation
